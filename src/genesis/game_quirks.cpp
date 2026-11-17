@@ -38,7 +38,7 @@ struct QuirkEntry {
 // El. Viento looked like it needed charge_ea_time - it sat on a flat 2-colour
 // screen without it - but it was only waiting for a button press, and once the
 // test harness pressed one it reached 63.9% coverage either way.
-constexpr std::array<QuirkEntry, 7> kTable{{
+constexpr std::array<QuirkEntry, 8> kTable{{
     // NBA Live 98 (USA), serial "GM T-172186-00". Its header declares no
     // battery RAM - the SRAM tag is two spaces - but the game saves rosters and
     // settings. Without a window mapped it reads its save area as open bus and
@@ -157,6 +157,21 @@ constexpr std::array<QuirkEntry, 7> kTable{{
     // keeps its window two bytes wide, having shadowed real ROM and broken
     // other games when it was the full 64KB.
     {"GMACLD01200", GameQuirks{.force_sram = true,
+                               .sram_start = 0x200000, .sram_end = 0x20FFFF}},
+
+    // NHL 96 (USA, Europe), serial "GM T-172036-00" (issue #29). Like NBA Live
+    // 98 above: battery RAM at 0x200000 that the header doesn't declare (its
+    // SRAM tag is blank). Without it, choosing teams went to a black screen for
+    // good. At $00B4F4 the game reads the team number from $FFC3A2 - built from
+    // what it read back from its save area, open bus without the RAM - and
+    // looks up a logo pointer with it at $012B84. The number was outside the
+    // 28-entry table, the pointer was junk, and the next read through it was at
+    // an odd address: an address error, and the game's own error screen, a
+    // BRA-to-itself at $023224 with the screen black. Select Team showed empty
+    // logo boxes on the way. With the RAM the logos appear and the game goes on
+    // to Control Setup (checked with MERCURY_FORCE_SRAM). The ROM is exactly
+    // 2MB, so the window shadows nothing.
+    {"GMT17203600", GameQuirks{.force_sram = true,
                                .sram_start = 0x200000, .sram_end = 0x20FFFF}},
 }};
 

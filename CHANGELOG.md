@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **NHL 96: no more black screen after choosing teams** (issue #29). The
+  cartridge has battery RAM for its records, but its header doesn't say
+  so, and GenX gave it none. Reading its save area back as junk, the game
+  ended up with a team number past the end of its team list and stopped on
+  its own error screen, which is black. GenX now gives it the battery RAM,
+  as it does NBA Live 98. The team logos on Select Team are back too.
+
 ## v1.1.4 (2026-11-15)
 
 ### Added

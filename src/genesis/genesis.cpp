@@ -187,6 +187,18 @@ void Genesis::reset_internal(bool power_on) noexcept {
     forced_sram_ = quirks.force_sram;
     forced_sram_start_ = quirks.sram_start;
     forced_sram_end_ = quirks.sram_end;
+    // MERCURY_FORCE_SRAM=200000-20FFFF: battery RAM in that window for any
+    // cartridge. Diagnostics only - it tests whether a game wants save RAM its
+    // header doesn't declare before the game is given a quirk entry.
+    if (const char* e = std::getenv("MERCURY_FORCE_SRAM"); e != nullptr && *e != '\0') {
+        unsigned start = 0;
+        unsigned end = 0;
+        if (std::sscanf(e, "%x-%x", &start, &end) == 2 && end > start) {
+            forced_sram_ = true;
+            forced_sram_start_ = start;
+            forced_sram_end_ = end;
+        }
+    }
     // Only Virtua Racing carries an SVP. Attaching the ROM is what arms the DSP;
     // for every other cartridge it stays detached and declines every address.
     if (cartridge_.loaded() && cartridge_.header().serial.find("MK-1229") != std::string::npos) {

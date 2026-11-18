@@ -10,6 +10,13 @@
   ended up with a team number past the end of its team list and stopped on
   its own error screen, which is black. GenX now gives it the battery RAM,
   as it does NBA Live 98. The team logos on Select Team are back too.
+- **Pac-Man 2 - The New Adventures: the music is back** (issue #33). The
+  title screen had no music, and after the hints screen or the map the
+  music never came back. Every time the screen changes, the game clears
+  its music data. In GenX that clear was still running when the next frame
+  began, so the music code ran on half-cleared data and switched itself
+  off. GenX now runs this game's processor with the timing that finishes
+  the clear in time, and the music plays throughout.
 
 ## v1.1.4 (2026-11-15)
 

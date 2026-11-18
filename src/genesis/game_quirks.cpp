@@ -38,7 +38,7 @@ struct QuirkEntry {
 // El. Viento looked like it needed charge_ea_time - it sat on a flat 2-colour
 // screen without it - but it was only waiting for a button press, and once the
 // test harness pressed one it reached 63.9% coverage either way.
-constexpr std::array<QuirkEntry, 8> kTable{{
+constexpr std::array<QuirkEntry, 9> kTable{{
     // NBA Live 98 (USA), serial "GM T-172186-00". Its header declares no
     // battery RAM - the SRAM tag is two spaces - but the game saves rosters and
     // settings. Without a window mapped it reads its save area as open bus and
@@ -173,6 +173,30 @@ constexpr std::array<QuirkEntry, 8> kTable{{
     // 2MB, so the window shadows nothing.
     {"GMT17203600", GameQuirks{.force_sram = true,
                                .sram_start = 0x200000, .sram_end = 0x20FFFF}},
+
+    // Pac-Man 2 - The New Adventures (USA), serial "GM T-14126-00" (issue #33).
+    // No music on the title screen, and the music gone for good after the
+    // hints screen or the map. The 68000 plays the music itself; its V-int
+    // routine sequences it from a work area at $FFC000, and skips the music
+    // altogether while the byte at $FFC014 is set ($04F776).
+    //
+    // At every change of screen the main code uploads the Z80 driver (1152
+    // bytes, $0501A6), then clears that work area with a 299-long loop at
+    // $0501C4 and fills the request slots with $FF ($0501DE). With the EA
+    // charge the upload ran lines 160-212, so the clear straddled line 224 and
+    // the V-int ran the sequencer on a half-cleared area: it read a request for
+    // sound 0, whose track number 0 made the start code ($04F76A) build its
+    // record 16 bytes below the first, at $FFC00C - writing 01 01 over $FFC014.
+    // The clear had already passed it, so the music stayed off until the next
+    // screen did the same again (watched with MERCURY_WATCH_WRITE/LOG).
+    //
+    // Both loops are charged the manual's 22 cycles; it is everything before
+    // them that the EA charge slows down, enough to land the clear on the
+    // interrupt. Without it the title plays (1600 key-ons in 30s with no
+    // input, 0 with it) and the music survives the hints and map screens
+    // (2012 key-ons in a minute of tapping, against 356 that stopped at the
+    // first hints screen).
+    {"GMT1412600", GameQuirks{.charge_ea_time = false}},
 }};
 
 // EUROPEAN CARTRIDGES THAT REFUSE A 60Hz CONSOLE (issue #12). Each header lists

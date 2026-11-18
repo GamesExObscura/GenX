@@ -3349,7 +3349,11 @@ int main(int argc, char** argv) {
         }
         std::ofstream(out / "wram.bin", std::ios::binary)
             .write(reinterpret_cast<const char*>(wram.data()), static_cast<std::streamsize>(wram.size()));
-        std::printf("VDP memory and work RAM written to %s\n", dir);
+        // And the Z80's 8KB, where the sound driver and its mailbox live.
+        const auto& zram = machine.z80_ram();
+        std::ofstream(out / "z80ram.bin", std::ios::binary)
+            .write(reinterpret_cast<const char*>(zram.data()), static_cast<std::streamsize>(zram.size()));
+        std::printf("VDP memory, work RAM and Z80 RAM written to %s\n", dir);
     }
     // MERCURY_VRAM_WATCH=<hex>[,<hex size>] in this mode too: the last writes
     // into the window, with the frame and line they landed on.

@@ -779,6 +779,18 @@ void Genesis::write16(std::uint32_t address, std::uint16_t value) noexcept {
                     if (e.second == 0 || e.first == pc) { e.first = pc; ++e.second; break; }
                 }
             }
+            // MERCURY_WATCH_LOG=1: each write that CHANGES the word, with its
+            // value and frame, to stderr (first 300).
+            static const bool log = std::getenv("MERCURY_WATCH_LOG") != nullptr;
+            static int logged = 0;
+            const std::uint16_t before =
+                static_cast<std::uint16_t>((work_ram_[offset & 0xFFFF] << 8) | work_ram_[(offset + 1) & 0xFFFF]);
+            if (log && before != value && logged < 300) {
+                ++logged;
+                std::fprintf(stderr, "watch word %06X: %04X -> %04X pc=%06X frame=%u line=%u\n",
+                             address & 0xFFFFFE, before, value, m68k_.registers().pc,
+                             vdp_.frames_elapsed(), vdp_.scanline());
+            }
         }
         work_ram_[offset & 0xFFFF] = static_cast<std::uint8_t>(value >> 8);
         work_ram_[(offset + 1) & 0xFFFF] = static_cast<std::uint8_t>(value & 0xFF);
@@ -1026,6 +1038,31 @@ void Genesis::write8(std::uint32_t address, std::uint8_t value) noexcept {
         return;
     }
     if (address >= kWorkRamBase) {
+        // MERCURY_WATCH_WRITE covers byte writes too (either byte of the word):
+        // a flag set with MOVE.B is as much a write as a MOVE.W.
+        static const std::uint32_t watched = [] {
+            const char* e = std::getenv("MERCURY_WATCH_WRITE");
+            return e == nullptr ? 0xFFFFFFFFu
+                                : static_cast<std::uint32_t>(std::strtoul(e, nullptr, 16));
+        }();
+        if ((address & 0xFFFFFE) == (watched & 0xFFFFFE)) {
+            watch_write_pc_ = m68k_.registers().pc;
+            ++watch_write_count_;
+            const auto pc = m68k_.registers().pc;
+            for (auto& e : watch_writer_pcs_) {
+                if (e.second == 0 || e.first == pc) { e.first = pc; ++e.second; break; }
+            }
+            // MERCURY_WATCH_LOG=1: each write that CHANGES the byte, with its
+            // value and frame, to stderr (first 300).
+            static const bool log = std::getenv("MERCURY_WATCH_LOG") != nullptr;
+            static int logged = 0;
+            if (log && work_ram_[address & 0xFFFF] != value && logged < 300) {
+                ++logged;
+                std::fprintf(stderr, "watch byte %06X: %02X -> %02X pc=%06X frame=%u line=%u\n",
+                             address & 0xFFFFFF, work_ram_[address & 0xFFFF], value, pc,
+                             vdp_.frames_elapsed(), vdp_.scanline());
+            }
+        }
         work_ram_[address & 0xFFFF] = value;
         return;
     }

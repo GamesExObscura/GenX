@@ -118,6 +118,19 @@ private:
     // in unless the player has chosen otherwise.
     [[nodiscard]] SmsCartridgeDevice cartridge_device() const noexcept { return cartridge_device_; }
 
+    // Which console a Master System cartridge runs on (issue #35): 0 = by the
+    // cartridge (50Hz only for the Europe-only list), 'E' a European 50Hz
+    // console, 'U' or 'J' a 60Hz one. A Game Gear is always 60Hz. Applied at
+    // the next load, or now with apply_region() followed by reset().
+    void set_region_override(char region) noexcept { region_override_ = region; }
+    void apply_region() noexcept {
+        const bool sms = vdp_.display_mode() == Vdp::DisplayMode::master_system;
+        const bool pal = region_override_ == 'E'   ? true
+                         : region_override_ == 0   ? cartridge_device_.needs_pal
+                                                   : false;
+        vdp_.set_pal(sms && pal);
+    }
+
     // Same contract as the Mega Drive side: a header identifies the cartridge
     // so a state can be refused rather than loaded into the wrong game.
     [[nodiscard]] std::vector<std::uint8_t> save_state_blob() const;
@@ -125,6 +138,7 @@ private:
 
   private:
     SmsCartridgeDevice cartridge_device_{};
+    char region_override_ = 0;
     GameGearBus bus_;
     Cartridge cartridge_;
     mercury::core::Z80Cpu cpu_;

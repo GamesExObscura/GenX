@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- **Emulation → Region** (issue #35). Choose the console a cartridge runs
+  on: Automatic (by game, the default), USA (60 Hz), Europe (50 Hz) or
+  Japan (60 Hz). This is for homebrew and other cartridges that need a
+  console their header doesn't ask for. For example, chaekopan needs a
+  50 Hz console. The choice applies to Mega Drive and Master System
+  cartridges. A game that's running restarts on the new console, and the
+  choice is saved. A Game Gear is always 60 Hz. Sega CD discs keep the
+  region their BIOS needs.
+
 ### Fixed
 
 - **NHL 96: no more black screen after choosing teams** (issue #29). The

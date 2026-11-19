@@ -151,6 +151,12 @@
 #define IDM_SMS_PORT1_PADDLE 40543
 // Emulation > Plug in light guns by game (Mega Drive / Sega CD).
 #define IDM_EMU_AUTO_GUN 40544
+// Emulation > Region (issue #35): which console a cartridge runs on.
+// Consecutive, for CheckMenuRadioItem.
+#define IDM_EMU_REGION_AUTO 40550
+#define IDM_EMU_REGION_USA 40551
+#define IDM_EMU_REGION_EUROPE 40552
+#define IDM_EMU_REGION_JAPAN 40553
 
 // Cheats. Its own menu for the same reason: a code is typed while playing.
 #define IDM_CHEAT_GAME_GENIE 40601

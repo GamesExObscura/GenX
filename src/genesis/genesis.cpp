@@ -380,6 +380,34 @@ void Genesis::note_z80_reset_asserted() noexcept {
     }
 }
 
+// The console a cartridge runs on: the header's choice unless the user picked
+// one (issue #35 - homebrew such as chaekopan that needs a 50Hz console its
+// header doesn't ask for). A disc is left alone: its region comes from the
+// BIOS, and the BIOS refuses a console of the wrong region.
+void Genesis::apply_cartridge_region() noexcept {
+    if (cd_mode_) {
+        return;
+    }
+    switch (region_override_) {
+        case 'E':
+            set_pal(true);
+            domestic_ = false;
+            break;
+        case 'U':
+            set_pal(false);
+            domestic_ = false;
+            break;
+        case 'J':
+            set_pal(false);
+            domestic_ = true;
+            break;
+        default:
+            set_pal(cartridge_pal_);
+            domestic_ = false;
+            break;
+    }
+}
+
 void Genesis::set_cd_32x(bool wanted) noexcept {
     cd_32x_wanted_ = wanted;
     if (cd_mode_) {
@@ -402,6 +430,11 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
     // Its EEPROM starts erased; a save file, if there is one, is loaded over
     // this by the host afterwards.
     t5740_board_ = cartridge_.header().serial.find("T-5740") != std::string::npos;
+    // MERCURY_NO_T5740=1: an ordinary cartridge whatever the serial says, for
+    // an A/B on homebrew that borrows Pier Solar's product code.
+    if (const char* e = std::getenv("MERCURY_NO_T5740"); e != nullptr && e[0] != '0') {
+        t5740_board_ = false;
+    }
     if (t5740_board_) {
         std::fill(sram_.begin(), sram_.end(), std::uint8_t{0xFF});
     }
@@ -422,7 +455,8 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
     // it.
     const std::uint16_t computed =
         cartridge_.header().checksum == 0 ? cartridge_.compute_checksum() : cartridge_.header().checksum;
-    set_pal(pal_only || needs_pal_console(cartridge_.header(), computed));
+    cartridge_pal_ = pal_only || needs_pal_console(cartridge_.header(), computed);
+    apply_cartridge_region();
     // The adapter's own firmware, if it is on disk near the cartridge. Found
     // before the reset so the processors come out of it into real code rather
     // than into the synthesised stand-in. Absent, everything carries on as

@@ -63,7 +63,8 @@ mercury::core::RomLoadResult GameGear::load_rom(const std::filesystem::path& pat
     // A European-only Master System cartridge gets a 50Hz console; every other
     // cartridge, and every Game Gear one, the 60Hz machine as before. Set
     // after the reset, which starts the frame at line 0 either way.
-    vdp_.set_pal(cartridge_device_.needs_pal);
+    // (Or whatever the user picked - Emulation > Region.)
+    apply_region();
     return result;
 }
 

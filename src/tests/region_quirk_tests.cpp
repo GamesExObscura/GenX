@@ -108,6 +108,46 @@ int main() {
         std::filesystem::remove(path);
     }
 
+    // Emulation > Region (issue #35): the override beats the header for a
+    // cartridge. The version register at $A10001: bit 7 set = export console,
+    // bit 6 set = 50Hz.
+    {
+        Genesis machine;
+        machine.set_region_override('E');
+        const auto path = write_rom("genx_region_ovr_e.md", "GM T-00000-00", "JUE");
+        const bool loaded = machine.load_rom(path).loaded;
+        const auto version = machine.read8(0xA10001);
+        check(loaded && machine.pal() && (version & 0xC0) == 0xC0, "override Europe: a JUE cartridge runs 50Hz, export");
+        std::filesystem::remove(path);
+    }
+    {
+        Genesis machine;
+        machine.set_region_override('U');
+        const auto path = write_rom("genx_region_ovr_u.md", "GM T-69046-50", "JUE");
+        check(machine.load_rom(path).loaded && !machine.pal(), "override USA beats the Europe-only list");
+        std::filesystem::remove(path);
+    }
+    {
+        Genesis machine;
+        machine.set_region_override('J');
+        const auto path = write_rom("genx_region_ovr_j.md", "GM T-00000-00", "E");
+        const bool loaded = machine.load_rom(path).loaded;
+        const auto version = machine.read8(0xA10001);
+        check(loaded && !machine.pal() && (version & 0xC0) == 0x00, "override Japan: 60Hz, domestic");
+        std::filesystem::remove(path);
+    }
+    {
+        Genesis machine;
+        const auto path = write_rom("genx_region_ovr_back.md", "GM T-00000-00", "E");
+        machine.set_region_override('U');
+        const bool loaded = machine.load_rom(path).loaded;
+        const bool ntsc = !machine.pal();
+        machine.set_region_override(0);
+        machine.apply_cartridge_region();
+        check(loaded && ntsc && machine.pal(), "back to Automatic restores the header's 50Hz");
+        std::filesystem::remove(path);
+    }
+
     std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

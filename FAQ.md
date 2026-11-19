@@ -347,6 +347,16 @@ Open an [issue](https://github.com/GamesExObscura/GenX/issues) and include:
 **Check the log before posting it.** It includes file paths from your PC,
 which may contain your Windows user name.
 
+### A game stops on a black screen or a region message, or runs at the wrong speed
+
+Some cartridges, homebrew especially, only work on one kind of console. A
+European game may need a 50 Hz console, for example. GenX picks the console
+from the cartridge, and knows the European games that need one. For anything
+else, choose it yourself in **Emulation → Region**: USA (60 Hz), Europe
+(50 Hz) or Japan (60 Hz). The game restarts on the new console, and the choice
+stays until you set it back to **Automatic**. Sega CD discs always use their
+BIOS's region.
+
 ### The picture looks blurry, or too sharp
 
 Try these View menu options:

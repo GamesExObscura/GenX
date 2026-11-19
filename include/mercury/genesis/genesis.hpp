@@ -135,6 +135,15 @@ public:
     void set_pal(bool pal) noexcept;
     [[nodiscard]] bool pal() const noexcept { return pal_; }
 
+    // Which console a CARTRIDGE runs on (issue #35): 0 = the one its header
+    // and the Europe-only list pick (the default), 'U' a US console (60Hz),
+    // 'E' a European one (50Hz), 'J' a Japanese one (60Hz, domestic). A Sega
+    // CD disc keeps the region its BIOS needs. Applied at the next load_rom,
+    // or now with apply_cartridge_region() followed by a reset.
+    void set_region_override(char region) noexcept { region_override_ = region; }
+    [[nodiscard]] char region_override() const noexcept { return region_override_; }
+    void apply_cartridge_region() noexcept;
+
     [[nodiscard]] mercury::core::ModuleStatuses module_statuses() const;
     [[nodiscard]] std::string describe() const;
 
@@ -524,6 +533,10 @@ private:
     // BIOSes refuse to start on anything else. Not in save states: it follows
     // from the BIOS that was loaded, which a state is always restored onto.
     bool domestic_ = false;
+    // The region override (set_region_override) and what the cartridge's
+    // header picked, so the override can be taken off again.
+    char region_override_ = 0;
+    bool cartridge_pal_ = false;
     // The Z80 runs at 7/15 of the 68000's rate; the remainder is carried so the
     // ratio stays exact over a frame instead of drifting.
     std::int64_t z80_cycle_debt_ = 0;

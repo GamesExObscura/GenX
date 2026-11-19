@@ -558,6 +558,10 @@ struct RuntimeState {
     // Sega CD > 32X plugged in. Off runs every disc on a Sega CD alone - see
     // Genesis::set_cd_32x. With no 32X BIOS it is unplugged regardless.
     bool cd_32x = true;
+    // Emulation > Region (issue #35): 0 = by the cartridge, 'U' USA (60Hz),
+    // 'E' Europe (50Hz), 'J' Japan (60Hz). Cartridges only - see
+    // Genesis::apply_cartridge_region. Saved as region=auto|usa|europe|japan.
+    char region_override = 0;
     // Emulation > Master System controller: what is in port 1 when a Master
     // System cartridge runs. Automatic plugs in the device the game was made
     // for - a Light Phaser or the paddle - and the pad for everything else.
@@ -4559,6 +4563,11 @@ void load_settings(RuntimeState& state) {
             state.check_for_updates = value != "0";
         } else if (key == "cd_32x") {
             state.cd_32x = value != "0";
+        } else if (key == "region") {
+            state.region_override = value == "usa"      ? 'U'
+                                    : value == "europe" ? 'E'
+                                    : value == "japan"  ? 'J'
+                                                        : 0;
         } else if (key == "auto_light_gun") {
             state.auto_light_gun = value != "0";
         } else if (key == "sms_port1") {
@@ -4753,6 +4762,12 @@ void save_settings(const RuntimeState& state) {
     out << "hide_cursor=" << (state.hide_cursor ? 1 : 0) << "\n";
     out << "check_for_updates=" << (state.check_for_updates ? 1 : 0) << "\n";
     out << "cd_32x=" << (state.cd_32x ? 1 : 0) << "\n";
+    out << "region="
+        << (state.region_override == 'U'   ? "usa"
+            : state.region_override == 'E' ? "europe"
+            : state.region_override == 'J' ? "japan"
+                                           : "auto")
+        << "\n";
     out << "auto_light_gun=" << (state.auto_light_gun ? 1 : 0) << "\n";
     out << "sms_port1="
         << (state.sms_port1 == SmsDeviceChoice::control_pad    ? "pad"
@@ -5450,6 +5465,12 @@ HMENU build_menu(RuntimeState& state) {
     AppendMenuW(sms_port, MF_STRING, IDM_SMS_PORT1_PADDLE, L"P&addle Control");
     AppendMenuW(emulation, MF_POPUP, reinterpret_cast<UINT_PTR>(sms_port),
                 L"&Master System controller");
+    HMENU region = CreatePopupMenu();
+    AppendMenuW(region, MF_STRING, IDM_EMU_REGION_AUTO, L"&Automatic (by game)");
+    AppendMenuW(region, MF_STRING, IDM_EMU_REGION_USA, L"&USA (60 Hz)");
+    AppendMenuW(region, MF_STRING, IDM_EMU_REGION_EUROPE, L"&Europe (50 Hz)");
+    AppendMenuW(region, MF_STRING, IDM_EMU_REGION_JAPAN, L"&Japan (60 Hz)");
+    AppendMenuW(emulation, MF_POPUP, reinterpret_cast<UINT_PTR>(region), L"Re&gion");
     AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(emulation), L"&Emulation");
 
     HMENU view = CreatePopupMenu();
@@ -5869,6 +5890,17 @@ void sync_menu_state(const RuntimeState& state) {
                        MF_BYCOMMAND);
     EnableMenuItem(state.menu, IDM_CD_32X,
                    MF_BYCOMMAND | (state.netplay.active() ? MF_GRAYED : MF_ENABLED));
+    CheckMenuRadioItem(state.menu, IDM_EMU_REGION_AUTO, IDM_EMU_REGION_JAPAN,
+                       state.region_override == 'U'   ? IDM_EMU_REGION_USA
+                       : state.region_override == 'E' ? IDM_EMU_REGION_EUROPE
+                       : state.region_override == 'J' ? IDM_EMU_REGION_JAPAN
+                                                      : IDM_EMU_REGION_AUTO,
+                       MF_BYCOMMAND);
+    // A change of console is a power cycle, which a netplay session can't
+    // take from one end only.
+    for (UINT item = IDM_EMU_REGION_AUTO; item <= IDM_EMU_REGION_JAPAN; ++item) {
+        EnableMenuItem(state.menu, item, MF_BYCOMMAND | (state.netplay.active() ? MF_GRAYED : MF_ENABLED));
+    }
 
     // Both consoles of a link run the same cartridge, and the first window is
     // where it is chosen. Letting the second open a different game would leave
@@ -6459,6 +6491,9 @@ bool load_rom_from_path(RuntimeState& state, const std::filesystem::path& path,
     // A Sega CD disc. Checked before the cartridge extensions because a .bin
     // can be either, and a CD .bin must never be handed to the cartridge
     // loader - it would "load" as a very large, very broken cartridge.
+    // Emulation > Region, for whichever machine this turns out to be.
+    state.genesis.set_region_override(state.region_override);
+    state.game_gear.set_region_override(state.region_override);
     if (mercury::segacd::Disc::is_disc_image(path)) {
         // The disc's region picks the BIOS: a disc only boots on its own.
         mercury::segacd::Disc peek;
@@ -6569,6 +6604,39 @@ void restart_machine(RuntimeState& state, bool hard) {
 
 void soft_reset(RuntimeState& state) { restart_machine(state, false); }
 void hard_reset(RuntimeState& state) { restart_machine(state, true); }
+
+// Emulation > Region (issue #35). Changing console is a power cycle, so a
+// cartridge that is running restarts on the new one. A Sega CD disc keeps its
+// BIOS's region; the choice applies to the next cartridge.
+void set_region_override(RuntimeState& state, char region) {
+    if (state.netplay.active() || state.region_override == region) {
+        return;
+    }
+    state.region_override = region;
+    save_settings(state);
+    state.genesis.set_region_override(region);
+    state.game_gear.set_region_override(region);
+    const wchar_t* name = region == 'U'   ? L"USA (60 Hz)"
+                          : region == 'E' ? L"Europe (50 Hz)"
+                          : region == 'J' ? L"Japan (60 Hz)"
+                                          : L"automatic (by game)";
+    if (state.rom_loaded && state.machine == Machine::genesis && state.genesis.cd_mode()) {
+        sync_menu_state(state);
+        set_status(state, std::wstring(L"Region: ") + name +
+                              L" - for cartridges; a Sega CD disc keeps its BIOS's region");
+        return;
+    }
+    if (state.rom_loaded) {
+        if (state.machine == Machine::genesis) {
+            state.genesis.apply_cartridge_region();
+        } else {
+            state.game_gear.apply_region();
+        }
+        hard_reset(state);
+    }
+    sync_menu_state(state);
+    set_status(state, std::wstring(L"Region: ") + name);
+}
 
 // Sega CD > 32X plugged in. Plugging hardware in or out is a power cycle on a
 // real console too, so a disc that is running restarts on the new setup.
@@ -12419,6 +12487,18 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
                     return 0;
                 case IDM_SMS_PORT1_PADDLE:
                     choose_sms_port1(*state, SmsDeviceChoice::paddle);
+                    return 0;
+                case IDM_EMU_REGION_AUTO:
+                    set_region_override(*state, 0);
+                    return 0;
+                case IDM_EMU_REGION_USA:
+                    set_region_override(*state, 'U');
+                    return 0;
+                case IDM_EMU_REGION_EUROPE:
+                    set_region_override(*state, 'E');
+                    return 0;
+                case IDM_EMU_REGION_JAPAN:
+                    set_region_override(*state, 'J');
                     return 0;
                 case IDM_CHEAT_GAME_GENIE:
                     show_game_genie(*state);

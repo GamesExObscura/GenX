@@ -17,6 +17,15 @@
   began, so the music code ran on half-cleared data and switched itself
   off. GenX now runs this game's processor with the timing that finishes
   the clear in time, and the music plays throughout.
+- **Micro Machines (Game Gear): no more glitchy track when driving up the
+  screen** (issue #41). The Game Gear's screen shows the middle 144 lines
+  of the picture. In the taller 224-line mode that Micro Machines races in,
+  GenX showed lines 16 too high. That put the strip where the game draws
+  the next stretch of track, still half-drawn, at the top of the screen.
+  The window is now centred, as on a Game Gear. Cosmic Spacehead and the
+  two Star Trek games use the same mode and are framed the same way now.
+  The Advanced Holodeck Tutorial's opening screen, for one, now shows its
+  bottom lines.
 
 ## v1.1.4 (2026-11-15)
 

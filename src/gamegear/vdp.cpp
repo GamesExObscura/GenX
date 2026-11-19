@@ -97,8 +97,26 @@ constexpr std::size_t kGameGearViewportYOffset = 24;
 constexpr std::size_t viewport_x_offset(Vdp::DisplayMode mode) {
     return mode == Vdp::DisplayMode::master_system ? 0 : kGameGearViewportXOffset;
 }
-constexpr std::size_t viewport_y_offset(Vdp::DisplayMode mode) {
-    return mode == Vdp::DisplayMode::master_system ? 0 : kGameGearViewportYOffset;
+// THE GAME GEAR'S WINDOW IS CENTRED IN THE ACTIVE DISPLAY: 144 lines from the
+// middle, so 24 lines down in the 192-line mode and 40 in the 224-line mode
+// the Codemasters games race in (issue #41). Genesis Plus GX centres it the
+// same way ((height - 144) / 2) and Gearsystem uses 24 and 40. A fixed 24
+// showed Micro Machines' track 16 lines too high: the rows it writes just
+// above the window while scrolling up came into view half-drawn - the
+// reported "glitchy track when going up". MERCURY_GG_FIXED_WINDOW=1 puts the
+// old fixed 24 back, for an A/B.
+std::size_t viewport_y_offset(Vdp::DisplayMode mode, const std::array<std::uint8_t, 16>& registers) {
+    if (mode == Vdp::DisplayMode::master_system) {
+        return 0;
+    }
+    static const bool fixed = [] {
+        const char* e = std::getenv("MERCURY_GG_FIXED_WINDOW");
+        return e != nullptr && e[0] != '0';
+    }();
+    if (fixed) {
+        return kGameGearViewportYOffset;
+    }
+    return (active_display_lines(registers) - Vdp::kVisibleHeight) / 2;
 }
 constexpr std::size_t viewport_width(Vdp::DisplayMode mode) {
     return mode == Vdp::DisplayMode::master_system ? Vdp::kMasterSystemWidth : Vdp::kVisibleWidth;
@@ -408,7 +426,7 @@ ScanlineRenderResult render_background_scanline(
     const bool horizontal_scroll_inhibit_top_rows = (registers[0] & 0x40) != 0;
     const bool vertical_scroll_inhibit_right_columns = (registers[0] & 0x80) != 0;
     const bool left_column_blank = (registers[0] & 0x20) != 0;
-    const auto screen_y = viewport_y_offset(mode) + visible_y;
+    const auto screen_y = viewport_y_offset(mode, registers) + visible_y;
 
     std::size_t horizontal_scroll = static_cast<std::size_t>(horizontal_scroll_latch[screen_y]);
     if (horizontal_scroll_inhibit_top_rows && screen_y < kGameGearTopRowsInhibitPixels) {
@@ -534,7 +552,7 @@ SpriteScanlineFlags render_sprite_scanline(
     const bool sprite_size_8x16 = (registers[1] & 0x02) != 0;
     const bool early_clock = (registers[0] & 0x08) != 0;
     const std::size_t sprite_height = sprite_size_8x16 ? 16 : 8;
-    const int scanline_y = static_cast<int>(visible_y + viewport_y_offset(mode));
+    const int scanline_y = static_cast<int>(visible_y + viewport_y_offset(mode, registers));
     int sprite_count = 64;
     int sprites_on_line = 0;
 
@@ -671,7 +689,7 @@ std::vector<std::uint8_t> render_visible_frame_pixels(
             viewport_width(mode),
             viewport_height(mode, registers),
             viewport_x_offset(mode),
-            viewport_y_offset(mode),
+            viewport_y_offset(mode, registers),
             true,
             !ignore_blanking && !display_enabled,
             mode);
@@ -691,7 +709,7 @@ std::vector<std::uint8_t> render_visible_frame_pixels(
             registers,
             include_background ? &sprite_priority_mask : nullptr,
             viewport_x_offset(mode),
-            viewport_y_offset(mode),
+            viewport_y_offset(mode, registers),
             mode);
     }
 
@@ -994,7 +1012,7 @@ void Vdp::advance_cycles(std::uint32_t cpu_cycles) noexcept {
         }
 
         const auto viewport_start =
-            area_start + viewport_y_offset(mode_);
+            area_start + viewport_y_offset(mode_, registers_);
         const auto viewport_end = viewport_start + visible_height();
         if (scanline_ >= viewport_start && scanline_ < viewport_end) {
             const auto visible_y = scanline_ - viewport_start;
@@ -1622,7 +1640,7 @@ Vdp::GfxAudit Vdp::debug_gfx_audit() const noexcept {
     std::array<bool, 512> seen_tile{};
     for (std::size_t y = 0; y < kVisibleHeight; y += kTileHeight) {
         for (std::size_t x = 0; x < kVisibleWidth; x += kTileWidth) {
-            const auto source_y = (kGameGearViewportYOffset + y +
+            const auto source_y = (viewport_y_offset(mode_, registers_) + y +
                                    static_cast<std::size_t>(vertical_scroll_latch_)) %
                                   kMapHeightPixels;
             const auto source_x = (kGameGearViewportXOffset + x + kMapWidthPixels -
@@ -1665,7 +1683,7 @@ Vdp::GfxAudit Vdp::debug_gfx_audit() const noexcept {
             sprite_y -= 0x100;
         }
         const int dx = sprite_x - static_cast<int>(viewport_x_offset(mode_));
-        const int dy = sprite_y - static_cast<int>(viewport_y_offset(mode_));
+        const int dy = sprite_y - static_cast<int>(viewport_y_offset(mode_, registers_));
         if (dx <= -8 || dx >= static_cast<int>(visible_width()) ||
             dy <= -16 || dy >= static_cast<int>(visible_height())) {
             ++audit.sprites_offscreen;

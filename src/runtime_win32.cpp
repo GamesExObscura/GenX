@@ -868,6 +868,14 @@ struct RuntimeState {
     // list or the switch changes; a Mega Drive code is not in here, because
     // it is written straight into the cartridge image instead.
     mercury::core::CheatMap cheat_map;
+    // Action Replay RAM codes in force (issue #48), written into the running
+    // machine's RAM before every frame - see apply_ram_cheats.
+    struct RamCheat {
+        std::uint32_t address = 0;
+        std::uint16_t value = 0;
+        bool word = false;
+    };
+    std::vector<RamCheat> ram_cheats;
     // Said once per game, not once per frame - see step_until_next_frame_genesis.
     bool warned_no_32x_bios = false;
     // Held-hotkey state, cleared on focus loss along with the pad buttons.
@@ -3437,6 +3445,28 @@ void write_diagnostic_log(RuntimeState& state) {
         return;
     }
 
+    // Action Replay RAM codes in force (issue #48), each with what its address
+    // holds right now: a code that is written every frame reads back its own
+    // value here, and one that does not shows what the game put there.
+    if (!state.ram_cheats.empty()) {
+        out << "-- Cheats ---------------------------------------------------\n";
+        for (const auto& code : state.ram_cheats) {
+            unsigned now = 0;
+            if (state.machine == Machine::genesis) {
+                now = code.word ? state.genesis.read16(code.address & 0xFFFFFE)
+                                : state.genesis.read8(code.address);
+            } else {
+                now = state.game_gear.peek_ram(static_cast<std::uint16_t>(code.address));
+            }
+            char line[96];
+            std::snprintf(line, sizeof(line), "RAM code %06X = %0*X, holds %0*X now\n",
+                          static_cast<unsigned>(code.address), code.word ? 4 : 2,
+                          static_cast<unsigned>(code.value), code.word ? 4 : 2, now);
+            out << line;
+        }
+        out << "\n";
+    }
+
     if (state.machine != Machine::genesis) {
         const auto& gg = state.game_gear;
         out << "-- Game Gear ------------------------------------------------\n";
@@ -3865,7 +3895,11 @@ void present_game_gear_frame(RuntimeState& state) {
     state.status_text = "Frame " + std::to_string(state.last_presented_frame);
 }
 
+void apply_ram_cheats(RuntimeState& state);
+
 void step_until_next_frame(RuntimeState& state) {
+    // Action Replay RAM codes go in before the frame runs (issue #48).
+    apply_ram_cheats(state);
     if (state.machine == Machine::genesis) {
         step_until_next_frame_genesis(state);
         return;
@@ -5511,7 +5545,7 @@ HMENU build_menu(RuntimeState& state) {
     AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(disc), L"Sega C&D");
 
     HMENU cheats = CreatePopupMenu();
-    AppendMenuW(cheats, MF_STRING, IDM_CHEAT_GAME_GENIE, L"&Game Genie codes...");
+    AppendMenuW(cheats, MF_STRING, IDM_CHEAT_GAME_GENIE, L"Cheat &codes (Game Genie, Action Replay)...");
     AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(cheats), L"C&heats");
 
     HMENU multiplayer = CreatePopupMenu();
@@ -6096,16 +6130,61 @@ bool cheat_applies_here(const LibraryCheat& entry, const std::string& game) {
     return std::find(entry.games.begin(), entry.games.end(), game) != entry.games.end();
 }
 
+// Which machine a decoded code is for. A Game Genie code says so by its
+// shape (a word patch is the Mega Drive's); an Action Replay RAM code by
+// whose RAM it names, and a cartridge one by its size.
+bool cheat_is_for_mega_drive(const mercury::core::Cheat& cheat) {
+    if (cheat.device == mercury::core::Cheat::Device::action_replay && cheat.ram) {
+        return cheat.address >= 0xE00000;
+    }
+    return cheat.word;
+}
+
 // Put the list into effect. Called after every change to it, and after a
 // cartridge is loaded.
 void apply_cheats(RuntimeState& state) {
     state.cheat_map.clear();
+    state.ram_cheats.clear();
     const bool mega = cheats_are_mega_drive(state);
     const auto game = current_game_key(state);
     for (auto& entry : state.cheats) {
         auto& cheat = entry.cheat;
+        // AN 8-DIGIT 00... CODE IS TWO CODES (issue #48): a Mega Drive Game
+        // Genie code and a Master System / Game Gear Action Replay code look
+        // the same. The machine that is running says which it is meant to be.
+        if (cheat.ambiguous) {
+            const bool as_mega_drive = cheat.device == mercury::core::Cheat::Device::game_genie;
+            if (as_mega_drive != mega) {
+                if (cheat.applied) {
+                    state.genesis.cartridge().patch16(cheat.address & ~std::uint32_t{1}, cheat.original);
+                    cheat.applied = false;
+                }
+                mercury::core::Cheat redecoded;
+                std::string ignored;
+                if (mercury::core::decode_cheat(
+                        cheat.code,
+                        mega ? mercury::core::CheatFormat::mega_drive
+                             : mercury::core::CheatFormat::action_replay_master,
+                        redecoded, ignored)) {
+                    redecoded.description = cheat.description;
+                    redecoded.enabled = cheat.enabled;
+                    redecoded.ambiguous = true;
+                    cheat = redecoded;
+                }
+            }
+        }
         const bool want = state.cheats_on && cheat.enabled && state.rom_loaded &&
                           cheat_applies_here(entry, game);
+        if (cheat.ram) {
+            // An Action Replay RAM code, for the machine whose RAM it names: a
+            // word or byte at $FFxxxx is a Mega Drive's, a byte at $C000 up a
+            // Master System's or Game Gear's.
+            const bool for_mega = cheat.address >= 0xE00000;
+            if (want && for_mega == mega) {
+                state.ram_cheats.push_back({cheat.address, cheat.value, cheat.word});
+            }
+            continue;
+        }
         if (!cheat.word) {
             // Game Gear / Master System: nothing to undo, it is simply in the
             // map or it is not.
@@ -6128,6 +6207,26 @@ void apply_cheats(RuntimeState& state) {
         }
     }
     state.game_gear.attach_cheats(state.cheat_map.empty() ? nullptr : &state.cheat_map);
+}
+
+// The Action Replay's RAM codes, written again before every frame, as the
+// device does (issue #48).
+void apply_ram_cheats(RuntimeState& state) {
+    if (state.ram_cheats.empty() || !state.rom_loaded) {
+        return;
+    }
+    for (const auto& code : state.ram_cheats) {
+        if (state.machine == Machine::genesis) {
+            if (code.word) {
+                state.genesis.write16(code.address & 0xFFFFFE, code.value);
+            } else {
+                state.genesis.write8(code.address, static_cast<std::uint8_t>(code.value));
+            }
+        } else {
+            state.game_gear.poke_ram(static_cast<std::uint16_t>(code.address),
+                                     static_cast<std::uint8_t>(code.value));
+        }
+    }
 }
 
 // ONE LIBRARY, NOT A FILE PER GAME.
@@ -9203,9 +9302,9 @@ INT_PTR CALLBACK game_genie_proc(HWND dialog, UINT message, WPARAM wparam, LPARA
             // restriction that is not there - and with no game loaded there
             // is no machine to name.
             SetDlgItemTextW(dialog, IDC_GG_NOTE,
-                            L"Mega Drive codes are eight letters (ABCD-EFGH); Master System and "
-                            L"Game Gear codes are six or nine hex digits (00A-000 or "
-                            L"00A-000-000). Paste a multi-part cheat whole.");
+                            L"Game Genie: ABCD-EFGH (Mega Drive), 00A-000 or 00A-000-000 (Master "
+                            L"System / Game Gear). Action Replay: AAAAAA:VVVV (Mega Drive), "
+                            L"00AA-AAVV (Master System / Game Gear).");
             HWND list = GetDlgItem(dialog, IDC_GG_LIST);
             ListView_SetExtendedListViewStyle(
                 list, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
@@ -9308,7 +9407,10 @@ INT_PTR CALLBACK game_genie_proc(HWND dialog, UINT message, WPARAM wparam, LPARA
                 // rather than leaving a ticked row that has no effect.
                 const bool mega = cheats_are_mega_drive(*state);
                 std::wstring note_text;
-                if (state->rom_loaded && decoded.front().word != mega) {
+                // (An 8-digit 00... code fits both machines and is decoded for
+                // whichever is running, so it never earns this warning.)
+                if (state->rom_loaded && !decoded.front().ambiguous &&
+                    cheat_is_for_mega_drive(decoded.front()) != mega) {
                     note_text = mega ? L" - but that is a Master System / Game Gear code and a "
                                        L"Mega Drive game is loaded, so it will not do anything"
                                      : L" - but that is a Mega Drive code and a Game Gear game "

@@ -39,10 +39,14 @@ public:
     // before anything else.
     void attach_cheats(const mercury::core::CheatMap* cheats) noexcept { cheats_ = cheats; }
 
-private:
-    [[nodiscard]] bool ready() const noexcept;
+    // The 8KB of work RAM by itself, folded onto its size - no mapper, no
+    // I/O. Public for the Action Replay's RAM codes (issue #48), which write
+    // a byte every frame and must never reach the mapper registers.
     [[nodiscard]] std::uint8_t read_work_ram(std::uint16_t address) const noexcept;
     void write_work_ram(std::uint16_t address, std::uint8_t value) noexcept;
+
+private:
+    [[nodiscard]] bool ready() const noexcept;
     [[nodiscard]] std::uint32_t io_wait_cycles(std::uint8_t port, bool is_write) const noexcept;
 
     Cartridge* cartridge_ = nullptr;

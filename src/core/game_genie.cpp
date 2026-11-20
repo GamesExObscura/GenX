@@ -160,6 +160,80 @@ bool decode_master(const std::string& bare, Cheat& out, std::string& error) {
     return true;
 }
 
+bool all_hex(const std::string& bare) noexcept {
+    for (const char c : bare) {
+        if (hex_value(c) < 0) {
+            return false;
+        }
+    }
+    return !bare.empty();
+}
+
+std::uint32_t hex_number(const std::string& digits) noexcept {
+    std::uint32_t v = 0;
+    for (const char c : digits) {
+        v = (v << 4) | static_cast<std::uint32_t>(hex_value(c));
+    }
+    return v;
+}
+
+// PRO ACTION REPLAY, MEGA DRIVE: AAAAAA:VVVV or AAAAAA:VV, plain hex. Work
+// RAM ($E00000 up, which is where its mirrors start) is written every frame;
+// anything else is cartridge space and patched like a Game Genie code.
+bool decode_action_replay_mega_drive(std::string_view text, Cheat& out, std::string& error) {
+    const auto colon = text.find(':');
+    if (colon == std::string_view::npos) {
+        error = "a Mega Drive Action Replay code is an address and a value, written AAAAAA:VVVV";
+        return false;
+    }
+    const auto address = strip(text.substr(0, colon));
+    const auto value = strip(text.substr(colon + 1));
+    if (address.empty() || address.size() > 6 || !all_hex(address)) {
+        error = "the part before the colon should be a six-digit hexadecimal address";
+        return false;
+    }
+    if ((value.size() != 2 && value.size() != 4) || !all_hex(value)) {
+        error = "the part after the colon should be a value of two or four hexadecimal digits";
+        return false;
+    }
+    out.device = Cheat::Device::action_replay;
+    out.address = hex_number(address) & 0xFFFFFF;
+    out.value = static_cast<std::uint16_t>(hex_number(value));
+    out.compare = -1;
+    out.ram = out.address >= 0xE00000;
+    out.word = value.size() == 4;
+    if (!out.ram && !out.word) {
+        error = "a cartridge address needs a four-digit value (AAAAAA:VVVV)";
+        return false;
+    }
+    std::string padded(6 - address.size(), '0');
+    out.code = padded + address + ":" + value;
+    return true;
+}
+
+// PRO ACTION REPLAY, MASTER SYSTEM / GAME GEAR: 00AA-AAVV. A byte into RAM
+// ($C000 up) every frame; an address below that is the cartridge, and is
+// answered on the bus like a Game Genie code with no check byte.
+bool decode_action_replay_master(const std::string& bare, Cheat& out, std::string& error) {
+    if (bare.size() != 8 || !all_hex(bare)) {
+        error = "a Master System or Game Gear Action Replay code is eight hexadecimal digits, "
+                "written 00AA-AAVV";
+        return false;
+    }
+    if (bare[0] != '0' || bare[1] != '0') {
+        error = "a Master System or Game Gear Action Replay code starts with 00";
+        return false;
+    }
+    out.device = Cheat::Device::action_replay;
+    out.address = hex_number(bare.substr(2, 4));
+    out.value = static_cast<std::uint16_t>(hex_number(bare.substr(6, 2)));
+    out.compare = -1;
+    out.word = false;
+    out.ram = out.address >= 0xC000;
+    out.code = grouped(bare, 4);
+    return true;
+}
+
 }  // namespace
 
 bool decode_cheat(std::string_view text, CheatFormat format, Cheat& out, std::string& error) {
@@ -169,23 +243,50 @@ bool decode_cheat(std::string_view text, CheatFormat format, Cheat& out, std::st
         return false;
     }
     error.clear();
+    // A fresh decode says only what this code is; nothing left over from
+    // whatever `out` held before.
+    out.device = Cheat::Device::game_genie;
+    out.ram = false;
+    out.ambiguous = false;
+    bool ambiguous = false;
     if (format == CheatFormat::automatic) {
-        // Length alone, because the two formats do not share one. Anything
-        // else is neither, and saying so beats guessing at a format and then
-        // complaining about the characters.
-        if (bare.size() == 8) {
+        // The shape settles it. A colon is only ever a Mega Drive Action
+        // Replay code. Eight characters is a Mega Drive Game Genie code -
+        // unless it is all hexadecimal and starts 00, which is also exactly a
+        // Master System / Game Gear Action Replay code.
+        if (text.find(':') != std::string_view::npos) {
+            format = CheatFormat::action_replay_mega_drive;
+        } else if (bare.size() == 8 && all_hex(bare) && bare[0] == '0' && bare[1] == '0') {
+            format = CheatFormat::action_replay_master;
+            ambiguous = true;
+        } else if (bare.size() == 8) {
             format = CheatFormat::mega_drive;
         } else if (bare.size() == 6 || bare.size() == 9) {
             format = CheatFormat::master_system;
         } else {
             error = "that is " + std::to_string(bare.size()) +
-                    " characters - a Mega Drive code is 8 (ABCD-EFGH) and a Master System or "
-                    "Game Gear code is 6 or 9 (00A-000 or 00A-000-000)";
+                    " characters - a Game Genie code is 8 for the Mega Drive (ABCD-EFGH) or 6 or 9 "
+                    "for the Master System / Game Gear (00A-000 or 00A-000-000); an Action Replay "
+                    "code is AAAAAA:VVVV for the Mega Drive or 00AA-AAVV for the Master System / "
+                    "Game Gear";
             return false;
         }
     }
-    return format == CheatFormat::mega_drive ? decode_mega_drive(bare, out, error)
-                                             : decode_master(bare, out, error);
+    bool ok = false;
+    switch (format) {
+        case CheatFormat::mega_drive: ok = decode_mega_drive(bare, out, error); break;
+        case CheatFormat::master_system: ok = decode_master(bare, out, error); break;
+        case CheatFormat::action_replay_mega_drive: ok = decode_action_replay_mega_drive(text, out, error); break;
+        case CheatFormat::action_replay_master: ok = decode_action_replay_master(bare, out, error); break;
+        default: break;
+    }
+    if (ok) {
+        // An 8-digit 00... code is ambiguous however it was asked for: the
+        // program may re-decode it the other way for the other machine.
+        out.ambiguous = ambiguous || (bare.size() == 8 && all_hex(bare) && bare[0] == '0' &&
+                                      bare[1] == '0' && format != CheatFormat::action_replay_mega_drive);
+    }
+    return ok;
 }
 
 std::vector<std::string> split_codes(std::string_view text) {

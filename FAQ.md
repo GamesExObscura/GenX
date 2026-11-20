@@ -221,9 +221,17 @@ screen.
 
 ### Can I use cheats?
 
-Yes. **Cheats → Game Genie codes** accepts Game Genie codes for the Genesis,
-Game Gear and Master System. Codes are saved, and you can show only the ones
-for the loaded game.
+Yes. **Cheats → Cheat codes** accepts Game Genie and Pro Action Replay codes
+for the Genesis, Game Gear and Master System. Type them as they're published:
+
+| Device | Mega Drive / Genesis | Master System / Game Gear |
+|---|---|---|
+| Game Genie | `ABCD-EFGH` | `00A-000` or `00A-000-000` |
+| Pro Action Replay | `FFxxxx:VVVV` or `FFxxxx:VV` | `00AA-AAVV` |
+
+Action Replay codes that change RAM, such as lives or energy, are written
+again every frame, the way the real device does it. Codes are saved, and you
+can show only the ones for the loaded game.
 
 ### How do fast forward, rewind and turbo work?
 

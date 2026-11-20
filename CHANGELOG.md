@@ -12,6 +12,15 @@
   cartridges. A game that's running restarts on the new console, and the
   choice is saved. A Game Gear is always 60 Hz. Sega CD discs keep the
   region their BIOS needs.
+- **Pro Action Replay codes** (issue #48), in **Cheats → Cheat codes** next
+  to the Game Genie ones. Mega Drive codes are written `FFxxxx:VVVV` (or
+  `:VV` for a single byte), and Master System and Game Gear codes
+  `00AA-AAVV`. Codes that change RAM, such as lives, energy or time, are
+  written again every frame, as the real device does. Codes for cartridge
+  addresses patch the game like a Game Genie code. A `00AA-AAVV` code also
+  happens to look like a Mega Drive Game Genie code, so GenX reads it for
+  whichever console is running. The diagnostic log (**Ctrl+L**) lists the
+  RAM codes in force and what each address holds.
 
 ### Fixed
 

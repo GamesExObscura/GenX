@@ -54,6 +54,23 @@ struct Cheat {
     // back without reloading. Only meaningful while `applied`.
     std::uint16_t original = 0;
     bool applied = false;
+
+    // PRO ACTION REPLAY CODES (issue #48) are plain hexadecimal: an address
+    // and the value to keep there, no scrambling.
+    //   Mega Drive          AAAAAA:VVVV (a word) or AAAAAA:VV (a byte)
+    //   Master System / GG  00AA-AAVV   (a byte)
+    // A cartridge address is patched like a Game Genie code. A RAM address -
+    // which is what most of them are - is written again every frame, which is
+    // what the device does and what makes "infinite lives" stay infinite.
+    enum class Device : std::uint8_t { game_genie, action_replay };
+    Device device = Device::game_genie;
+    // Written into RAM every frame rather than patched or substituted.
+    bool ram = false;
+    // Eight hexadecimal digits starting 00 read as either a Mega Drive Game
+    // Genie code or a Master System / Game Gear Action Replay code. Decoded as
+    // the Action Replay one; the program re-decodes it for the machine that is
+    // running when it puts the codes into effect.
+    bool ambiguous = false;
 };
 
 // WHICH FORMAT A CODE IS IN IS A PROPERTY OF THE CODE, NOT OF THE MACHINE.
@@ -66,10 +83,18 @@ struct Cheat {
 //
 // The explicit values stay for callers that know, and for saying "that is a
 // Mega Drive code and this is a Game Gear" rather than silently taking it.
+//
+// Pro Action Replay codes (issue #48) add two more shapes. A Mega Drive one
+// has a colon (AAAAAA:VVVV), which nothing else has. A Master System / Game
+// Gear one is eight hex digits starting 00 - the same length as a Mega Drive
+// Game Genie code, so that one shape is decoded as Action Replay and marked
+// `ambiguous` for the program to settle by the machine that is running.
 enum class CheatFormat {
     automatic,
     mega_drive,
     master_system,
+    action_replay_mega_drive,
+    action_replay_master,
 };
 
 // Decode one code. Returns false and fills `error` with something a person

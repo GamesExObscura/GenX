@@ -287,6 +287,78 @@ void test_cheat_map() {
     check_equal("and the code stops firing", map.substitute(0x1234, 0x99), 0x99);
 }
 
+// PRO ACTION REPLAY (issue #48): plain hex, address and value.
+void test_action_replay() {
+    using mercury::core::Cheat;
+    using mercury::core::CheatFormat;
+    Cheat cheat;
+    std::string error;
+
+    // Mega Drive: a colon says so, whatever else the code looks like.
+    check("a Mega Drive RAM word code decodes",
+          mercury::core::decode_cheat("FFFE12:0005", CheatFormat::automatic, cheat, error));
+    check("as an Action Replay code", cheat.device == Cheat::Device::action_replay);
+    check_equal("at its address", cheat.address, 0xFFFE12);
+    check_equal("with its value", cheat.value, 0x0005);
+    check("written to RAM every frame", cheat.ram);
+    check("as a word", cheat.word);
+    check("and it is not ambiguous", !cheat.ambiguous);
+
+    check("a two-digit value is a byte",
+          mercury::core::decode_cheat("FF0410:63", CheatFormat::automatic, cheat, error));
+    check("a RAM byte", cheat.ram && !cheat.word);
+    check_equal("its value", cheat.value, 0x63);
+
+    check("a cartridge address is a ROM patch",
+          mercury::core::decode_cheat("01A3F0:4E71", CheatFormat::automatic, cheat, error));
+    check("not RAM, a word", !cheat.ram && cheat.word);
+    check_equal("at the address", cheat.address, 0x01A3F0);
+    check("and shown padded the way it was published", cheat.code == "01A3F0:4E71");
+
+    check("a ROM code with a byte value is refused",
+          !mercury::core::decode_cheat("01A3F0:4E", CheatFormat::automatic, cheat, error));
+    check("a three-digit value is refused",
+          !mercury::core::decode_cheat("FFFE12:005", CheatFormat::automatic, cheat, error));
+    check("a non-hex address is refused",
+          !mercury::core::decode_cheat("FFFG12:0005", CheatFormat::automatic, cheat, error));
+
+    // Master System / Game Gear: 00AA-AAVV.
+    check("a Game Gear RAM code decodes",
+          mercury::core::decode_cheat("00C2-4605", CheatFormat::automatic, cheat, error));
+    check("as Action Replay", cheat.device == Cheat::Device::action_replay);
+    check_equal("address C246", cheat.address, 0xC246);
+    check_equal("value 05", cheat.value, 0x05);
+    check("written to RAM every frame, a byte", cheat.ram && !cheat.word);
+    check("and marked ambiguous - it is also a valid Mega Drive Game Genie shape",
+          cheat.ambiguous);
+    check("shown as published", cheat.code == "00C2-4605");
+
+    check("a cartridge address goes on the bus",
+          mercury::core::decode_cheat("0012-3456", CheatFormat::automatic, cheat, error));
+    check("not RAM", !cheat.ram);
+    check_equal("address 1234", cheat.address, 0x1234);
+
+    // The same eight characters asked for as a Mega Drive Game Genie code
+    // decode as one - the program does that for a Mega Drive game.
+    check("an ambiguous code decodes as Mega Drive Game Genie when asked",
+          mercury::core::decode_cheat("00C2-4605", CheatFormat::mega_drive, cheat, error));
+    check("as a word patch", cheat.word && cheat.device == Cheat::Device::game_genie);
+    check("and still marked ambiguous", cheat.ambiguous);
+
+    // A Game Genie code that is all hex but doesn't start 00 is unaffected.
+    check("an all-hex code not starting 00 stays Game Genie",
+          mercury::core::decode_cheat("A123-4567", CheatFormat::automatic, cheat, error));
+    check("as a Mega Drive word patch", cheat.word && !cheat.ambiguous &&
+                                            cheat.device == Cheat::Device::game_genie);
+
+    // And a fresh decode clears what the last one left behind.
+    check("decoding a Game Genie code after an Action Replay one",
+          mercury::core::decode_cheat("FFFE12:0005", CheatFormat::automatic, cheat, error) &&
+              mercury::core::decode_cheat("AFJT-EVSG", CheatFormat::automatic, cheat, error));
+    check("leaves no Action Replay flags", cheat.device == Cheat::Device::game_genie && !cheat.ram &&
+                                                !cheat.ambiguous);
+}
+
 }  // namespace
 
 int main() {
@@ -298,6 +370,7 @@ int main() {
     test_format_is_read_off_the_code();
     test_multi_part_codes_split();
     test_cheat_map();
+    test_action_replay();
     if (failures == 0) {
         std::printf("game_genie_tests: all checks passed\n");
         return 0;

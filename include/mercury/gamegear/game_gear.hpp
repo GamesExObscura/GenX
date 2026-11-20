@@ -118,6 +118,16 @@ private:
     // in unless the player has chosen otherwise.
     [[nodiscard]] SmsCartridgeDevice cartridge_device() const noexcept { return cartridge_device_; }
 
+    // An Action Replay RAM code (issue #48): a byte into work RAM, every frame.
+    // Folded onto $C000-$DFFF so a code can never reach the mapper registers
+    // at the top of the mirror.
+    void poke_ram(std::uint16_t address, std::uint8_t value) noexcept {
+        bus_.write_work_ram(address, value);
+    }
+    [[nodiscard]] std::uint8_t peek_ram(std::uint16_t address) const noexcept {
+        return bus_.read_work_ram(address);
+    }
+
     // Which console a Master System cartridge runs on (issue #35): 0 = by the
     // cartridge (50Hz only for the Europe-only list), 'E' a European 50Hz
     // console, 'U' or 'J' a 60Hz one. A Game Gear is always 60Hz. Applied at

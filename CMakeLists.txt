@@ -272,6 +272,14 @@ target_link_libraries(gg_eeprom_tests PRIVATE mercury)
 
 add_test(NAME gg_eeprom_tests COMMAND gg_eeprom_tests)
 
+add_executable(sms_korean_mapper_tests
+    src/tests/sms_korean_mapper_tests.cpp
+)
+
+target_link_libraries(sms_korean_mapper_tests PRIVATE mercury)
+
+add_test(NAME sms_korean_mapper_tests COMMAND sms_korean_mapper_tests)
+
 add_executable(miracle_piano_tests
     src/tests/miracle_piano_tests.cpp
 )

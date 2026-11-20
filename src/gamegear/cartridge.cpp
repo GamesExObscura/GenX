@@ -1,11 +1,104 @@
 #include "mercury/gamegear/cartridge.hpp"
 
+#include <cstdlib>
+#include <cstring>
+#include <iterator>
 #include <sstream>
 #include <utility>
 
+#include "mercury/gamegear/sms_peripherals.hpp"
+
 namespace mercury::gamegear {
 
+namespace {
+
+constexpr std::size_t kWindowSize = 8 * 1024;
+
+struct KoreanCartridge {
+    std::uint32_t crc;
+    Cartridge::MapperKind kind;
+};
+
+// Genesis Plus GX's table for these mappers (issue #49), by CRC32 of the
+// dump without any copier header.
+constexpr KoreanCartridge kKoreanCartridges[] = {
+    {0x89B79E77, Cartridge::MapperKind::korean_a000},  // Dodgeball King
+    {0x929222C4, Cartridge::MapperKind::korean_a000},  // Jang Pung II
+    {0x18FB98A3, Cartridge::MapperKind::korean_a000},  // Jang Pung 3
+    {0x97D03541, Cartridge::MapperKind::korean_a000},  // Sangokushi 3
+    {0x76C5BDFB, Cartridge::MapperKind::korean_16k},   // Jang Pung II [SMS-GG]
+    {0x01A2D595, Cartridge::MapperKind::korean_16k},   // Street Battle (prototype)
+    {0x9FA727A0, Cartridge::MapperKind::korean_16k},   // Street Hero (prototype 0)
+    {0xFB481971, Cartridge::MapperKind::korean_16k},   // Street Hero (prototype 1)
+    {0x5E7B18C8, Cartridge::MapperKind::msx_16k},      // Wonder Kid (prototype)
+    {0x192949D5, Cartridge::MapperKind::janggun},      // Janggun-ui Adeul
+    {0x445525E2, Cartridge::MapperKind::msx},          // Penguin Adventure
+    {0x83F0EEDE, Cartridge::MapperKind::msx},          // Street Master
+    {0xA05258F5, Cartridge::MapperKind::msx},          // Wonsiin
+    {0x06965ED9, Cartridge::MapperKind::msx},          // F-1 Spirit
+    {0x77EFE84A, Cartridge::MapperKind::msx},          // Cyborg Z
+    {0xF89AF3CC, Cartridge::MapperKind::msx},          // Knightmare II
+    {0x9195C34C, Cartridge::MapperKind::msx},          // Super Boy 3
+    {0x0A77FA5E, Cartridge::MapperKind::msx},          // Nemesis 2
+    {0xE316C06D, Cartridge::MapperKind::msx_nemesis},  // Nemesis
+    {0xBA5EC0E3, Cartridge::MapperKind::multi_4x8k},   // 128 Hap
+    {0x380D7400, Cartridge::MapperKind::multi_4x8k},   // Game Mo-eumjip 188 Hap (v0)
+    {0xC76601E0, Cartridge::MapperKind::multi_4x8k},   // Game Mo-eumjip 188 Hap (v1)
+};
+
+constexpr const char* kMapperNames[] = {
+    "sega", "codemasters", "korean_a000", "korean_16k", "msx_16k", "janggun", "msx", "msx_nemesis", "multi_4x8k",
+};
+
+// Janggun's reversed banks: bit 7 swaps with bit 0, 6 with 1, and so on.
+std::uint8_t reverse_bits(std::uint8_t value) noexcept {
+    value = static_cast<std::uint8_t>(((value & 0xF0) >> 4) | ((value & 0x0F) << 4));
+    value = static_cast<std::uint8_t>(((value & 0xCC) >> 2) | ((value & 0x33) << 2));
+    value = static_cast<std::uint8_t>(((value & 0xAA) >> 1) | ((value & 0x55) << 1));
+    return value;
+}
+
+}  // namespace
+
+Cartridge::MapperKind Cartridge::korean_mapper_for_crc(std::uint32_t crc) noexcept {
+    for (const auto& known : kKoreanCartridges) {
+        if (known.crc == crc) {
+            return known.kind;
+        }
+    }
+    return MapperKind::sega;
+}
+
+const char* Cartridge::mapper_name(MapperKind kind) noexcept {
+    const auto index = static_cast<std::size_t>(kind);
+    return index < std::size(kMapperNames) ? kMapperNames[index] : "?";
+}
+
+bool Cartridge::mapper_from_name(const char* name, MapperKind& kind) noexcept {
+    if (name == nullptr) {
+        return false;
+    }
+    for (std::size_t index = 0; index < std::size(kMapperNames); ++index) {
+        if (std::strcmp(name, kMapperNames[index]) == 0) {
+            kind = static_cast<MapperKind>(index);
+            return true;
+        }
+    }
+    return false;
+}
+
 Cartridge::MapperKind Cartridge::detect_mapper(const mercury::core::RomImage& image) noexcept {
+    // The Korean cartridges have no header that gives them away, so they are
+    // known by their CRC32 (the same rule sms_device_for_rom uses: a 512-byte
+    // copier header in front is skipped).
+    if (!image.bytes.empty()) {
+        const std::size_t skip = (image.bytes.size() % 0x4000) == 512 ? 512 : 0;
+        const auto korean = korean_mapper_for_crc(crc32(image.bytes.data() + skip, image.bytes.size() - skip));
+        if (korean != MapperKind::sega) {
+            return korean;
+        }
+    }
+
     // Codemasters cartridges carry their own header at 0x7FE0 because the
     // stock BIOS checksum routine cannot cope with their mapper. The two
     // 16-bit words at 0x7FE6 and 0x7FE8 are a checksum and its complement, so
@@ -63,6 +156,11 @@ bool Cartridge::load(mercury::core::RomImage image) {
 
     rom_ = std::move(image);
     kind_ = detect_mapper(rom_);
+    // A diagnostic: run a dump that is not in the Korean list on one of
+    // those mappers anyway (MERCURY_SMS_MAPPER=janggun, msx, ...).
+    if (MapperKind forced{}; mapper_from_name(std::getenv("MERCURY_SMS_MAPPER"), forced)) {
+        kind_ = forced;
+    }
     uses_serial_eeprom_ = detect_serial_eeprom(rom_);
     codemasters_checksum_ =
         kind_ == MapperKind::codemasters
@@ -88,6 +186,31 @@ void Cartridge::reset() {
     // battery-backed save RAM, which survives a power cycle. The same goes for
     // the EEPROM's words, which live in it; only the chip's logic restarts.
     reset_eeprom_logic();
+    // The 16KB Korean mappers power up with page 0 at $8000 rather than
+    // the Sega mapper's page 2 (and Wonder Kid with page 0 at $4000 too).
+    switch (kind_) {
+        case MapperKind::korean_a000:
+        case MapperKind::korean_16k:
+            mapper_.write_register(MapperState::kSlot2RegisterAddress, 0);
+            break;
+        case MapperKind::msx_16k:
+            mapper_.write_register(MapperState::kSlot1RegisterAddress, 0);
+            mapper_.write_register(MapperState::kSlot2RegisterAddress, 0);
+            break;
+        default:
+            break;
+    }
+    reset_korean_windows();
+}
+
+void Cartridge::reset_korean_windows() noexcept {
+    // $0000-$3FFF the first 16KB, and page 0 in every switched window - the
+    // banks are not XORed or otherwise set up until the game writes them.
+    korean_pages_ = {0, 1, 0, 0, 0, 0};
+    if (kind_ == MapperKind::msx_nemesis) {
+        // Nemesis has 8KB page 15 (its last) wired at $0000 for good.
+        korean_pages_[0] = 15;
+    }
 }
 
 bool Cartridge::loaded() const noexcept {
@@ -131,6 +254,10 @@ std::uint8_t Cartridge::read(std::uint16_t address) const noexcept {
             return read_rom(codemasters_banks_[2], static_cast<std::uint16_t>(address - 0x8000));
         }
         return 0xFF;
+    }
+
+    if (uses_8k_windows(kind_)) {
+        return address <= 0xBFFF ? read_8k_window(address) : 0xFF;
     }
 
     if (address <= 0x03FF) {
@@ -188,6 +315,10 @@ void Cartridge::write(std::uint16_t address, std::uint8_t value) noexcept {
         return;
     }
 
+    if (kind_ != MapperKind::sega && write_korean(address, value)) {
+        return;
+    }
+
     // On an EEPROM cart, $FFFC is the chip's control register (bit 3 selects
     // it at $8000, bit 7 resets its logic) and $8000 is its three wires.
     // $FFFD-$FFFF are the ordinary Sega bank registers.
@@ -223,6 +354,92 @@ void Cartridge::write(std::uint16_t address, std::uint8_t value) noexcept {
     }
 }
 
+bool Cartridge::write_korean(std::uint16_t address, std::uint8_t value) noexcept {
+    auto& pages = korean_pages_;
+    switch (kind_) {
+        case MapperKind::korean_a000:
+            // Only $A000 itself; the Sega registers are not wired.
+            if (address == 0xA000) {
+                mapper_.write_register(MapperState::kSlot2RegisterAddress, value);
+            }
+            return true;
+        case MapperKind::korean_16k:
+            if (address == 0x4000) {
+                mapper_.write_register(MapperState::kSlot1RegisterAddress, value);
+                return true;
+            }
+            if (address == 0x8000) {
+                mapper_.write_register(MapperState::kSlot2RegisterAddress, value);
+                return true;
+            }
+            return false;  // $FFFC-$FFFF and cartridge RAM as on a Sega cartridge
+        case MapperKind::msx_16k:
+            if (address >= 0x8000 && address <= 0xBFFF) {
+                mapper_.write_register(MapperState::kSlot2RegisterAddress, value);
+            }
+            return true;
+        case MapperKind::janggun:
+            switch (address) {
+                case 0x4000: pages[2] = value; break;
+                case 0x6000: pages[3] = value; break;
+                case 0x8000: pages[4] = value; break;
+                case 0xA000: pages[5] = value; break;
+                case 0xFFFE:
+                    // A 16KB pair. Bit 6 lands in bit 7, the reversal switch.
+                    pages[2] = static_cast<std::uint8_t>(value << 1);
+                    pages[3] = static_cast<std::uint8_t>((value << 1) + 1);
+                    break;
+                case 0xFFFF:
+                    pages[4] = static_cast<std::uint8_t>(value << 1);
+                    pages[5] = static_cast<std::uint8_t>((value << 1) + 1);
+                    break;
+                default:
+                    break;
+            }
+            return true;
+        case MapperKind::msx:
+        case MapperKind::msx_nemesis:
+            switch (address) {
+                case 0x0000: pages[4] = value; break;
+                case 0x0001: pages[5] = value; break;
+                case 0x0002: pages[2] = value; break;
+                case 0x0003: pages[3] = value; break;
+                default: break;
+            }
+            return true;
+        case MapperKind::multi_4x8k:
+            if (address == 0x2000) {
+                pages[2] = static_cast<std::uint8_t>(value ^ 0x1F);
+                pages[3] = static_cast<std::uint8_t>(value ^ 0x1E);
+                pages[4] = static_cast<std::uint8_t>(value ^ 0x1D);
+                pages[5] = static_cast<std::uint8_t>(value ^ 0x1C);
+            }
+            return true;
+        default:
+            return false;
+    }
+}
+
+std::uint8_t Cartridge::read_8k_window(std::uint16_t address) const noexcept {
+    const auto page_count = (rom_size_bytes() + kWindowSize - 1) / kWindowSize;
+    if (page_count == 0) {
+        return 0xFF;
+    }
+    const auto window = static_cast<std::size_t>(address >> 13);
+    const auto page = static_cast<std::size_t>(korean_pages_[window]) % page_count;
+    const auto index = page * kWindowSize + (address & 0x1FFF);
+    auto value = index < rom_.bytes.size() ? rom_.bytes[index] : std::uint8_t{0xFF};
+    if (kind_ == MapperKind::janggun && address >= 0x4000) {
+        // Each 16KB half reads reversed while bit 7 of its first window's
+        // bank is set (Genesis Plus GX: fcr[2] for $4000, fcr[0] for $8000).
+        const auto switch_window = address >= 0x8000 ? 4 : 2;
+        if ((korean_pages_[switch_window] & 0x80) != 0) {
+            value = reverse_bits(value);
+        }
+    }
+    return value;
+}
+
 std::array<std::uint8_t, 4> Cartridge::mapper_registers() const noexcept {
     return mapper_.registers();
 }
@@ -242,6 +459,16 @@ std::array<std::size_t, 3> Cartridge::visible_banks() const noexcept {
             normalize_bank(codemasters_banks_[0]),
             normalize_bank(codemasters_banks_[1]),
             normalize_bank(codemasters_banks_[2]),
+        };
+    }
+
+    if (uses_8k_windows(kind_)) {
+        // The 16KB bank holding each slot's first 8KB window, for the probes.
+        const auto page_count = (rom_size_bytes() + kWindowSize - 1) / kWindowSize;
+        return {
+            normalize_bank(static_cast<std::uint16_t>((korean_pages_[0] % page_count) / 2)),
+            normalize_bank(static_cast<std::uint16_t>((korean_pages_[2] % page_count) / 2)),
+            normalize_bank(static_cast<std::uint16_t>((korean_pages_[4] % page_count) / 2)),
         };
     }
 
@@ -267,6 +494,16 @@ std::string Cartridge::describe() const {
         << rom_bank_count() << " logical banks, "
         << "visible banks [" << banks[0] << ", " << banks[1] << ", " << banks[2] << "], "
         << mapper_.describe();
+    if (kind_ != MapperKind::sega) {
+        out << ", mapper " << mapper_name(kind_);
+    }
+    if (uses_8k_windows(kind_)) {
+        out << " 8KB windows [";
+        for (std::size_t index = 0; index < korean_pages_.size(); ++index) {
+            out << (index == 0 ? "" : ", ") << korean_pages_[index];
+        }
+        out << "]";
+    }
     return out.str();
 }
 

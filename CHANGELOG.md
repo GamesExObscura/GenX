@@ -21,6 +21,22 @@
   happens to look like a Mega Drive Game Genie code, so GenX reads it for
   whichever console is running. The diagnostic log (**Ctrl+L**) lists the
   RAM codes in force and what each address holds.
+- **Korean Master System cartridges** (issues #49, #45). Many Korean
+  cartridges switch their banks in their own way, not Sega's, so on the
+  Sega mapper they showed broken graphics or nothing at all. GenX now
+  recognises 22 such dumps by their contents and gives each its own
+  mapper:
+  - Janggun-ui Adeul, including the banks it reads bit-reversed;
+  - the 128 Hap and Game Mo-eumjip 188 Hap multicarts;
+  - the Korean MSX ports (Penguin Adventure, F-1 Spirit, Knightmare II,
+    Nemesis, Nemesis 2, Street Master, Wonsiin, Cyborg Z, Super Boy 3);
+  - Dodgeball King, Jang Pung II and 3, Sangokushi 3;
+  - Street Battle, Street Hero, and the Wonder Kid prototype.
+
+  These are built from the published documentation of the mappers and
+  have not yet been tried on the actual cartridges. The Korean Galaxian
+  (issue #44) is not in the list, so it still has to be looked at with
+  the game itself.
 
 ### Fixed
 

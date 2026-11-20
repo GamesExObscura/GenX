@@ -22,10 +22,47 @@ public:
     // Only two mappers were ever official. Sega's uses the registers at
     // FFFC-FFFF; Codemasters' own cartridges instead latch banks from writes
     // to 0000/4000/8000 and have no fixed first kilobyte.
+    //
+    // KOREAN CARTRIDGES (issue #49) used their own, found by the cartridge's
+    // CRC32 (the list and register behaviour Genesis Plus GX uses; SMS Power
+    // documents the same registers). NONE OF THESE HAS BEEN RUN ON A REAL
+    // DUMP HERE YET - they are built from that documentation.
+    // The three 16KB ones ride the Sega registers (mapper_), only fed from
+    // other addresses:
+    //   korean_a000  $A000 picks the 16KB bank at $8000; $FFFC-$FFFF do
+    //                nothing (Dodgeball King, Jang Pung II/3, Sangokushi 3).
+    //   korean_16k   $4000 and $8000 pick the 16KB banks there, and the Sega
+    //                registers work as well (the SMS-GG Jang Pung II, Street
+    //                Battle / Street Hero prototypes).
+    //   msx_16k      any write to $8000-$BFFF picks the bank there (Wonder
+    //                Kid prototype).
+    // The four 8KB ones use six 8KB windows over $0000-$BFFF instead (see
+    // korean_pages_):
+    //   janggun      $4000/$6000/$8000/$A000 pick 8KB banks, $FFFE/$FFFF a
+    //                16KB pair; bit 7 of the $4000 / $8000 bank reads that
+    //                whole 16KB half bit-reversed (Janggun-ui Adeul).
+    //   msx          $0000-$0003 pick 8KB banks for $8000/$A000/$4000/$6000
+    //                (Korean ports of MSX games: Penguin Adventure, F-1 Spirit,
+    //                Knightmare II, Nemesis 2...).
+    //   msx_nemesis  the same, with 8KB page 15 fixed at $0000 (Nemesis).
+    //   multi_4x8k   one write to $2000 picks all four 8KB banks, each with
+    //                its own XOR (128 Hap, Game Mo-eumjip 188 Hap).
     enum class MapperKind {
         sega,
         codemasters,
+        korean_a000,
+        korean_16k,
+        msx_16k,
+        janggun,
+        msx,
+        msx_nemesis,
+        multi_4x8k,
     };
+    // The kinds that read through korean_pages_ rather than mapper_.
+    [[nodiscard]] static bool uses_8k_windows(MapperKind kind) noexcept {
+        return kind == MapperKind::janggun || kind == MapperKind::msx || kind == MapperKind::msx_nemesis ||
+               kind == MapperKind::multi_4x8k;
+    }
 
     bool load(mercury::core::RomImage image);
     void reset();
@@ -101,7 +138,31 @@ private:
     [[nodiscard]] bool uses_serial_eeprom() const noexcept { return uses_serial_eeprom_; }
     [[nodiscard]] const SerialEeprom& serial_eeprom() const noexcept { return eeprom_; }
 
+    // The 8KB Korean mappers' windows, added in Game Gear state version 8.
+    template <typename Archive>
+    void visit_korean_state(Archive& ar) {
+        ar(korean_pages_);
+    }
+    // An older state has none: start them from power-on.
+    void reset_korean_windows() noexcept;
+    // Which Korean mapper a CRC32 names, or sega when it names none.
+    [[nodiscard]] static MapperKind korean_mapper_for_crc(std::uint32_t crc) noexcept;
+    // Use this mapper whatever the cartridge is, then reset. For the tests,
+    // and behind MERCURY_SMS_MAPPER for trying a mapper on a dump whose CRC
+    // is not in the list.
+    void force_mapper(MapperKind kind) noexcept {
+        kind_ = kind;
+        reset();
+    }
+    [[nodiscard]] static const char* mapper_name(MapperKind kind) noexcept;
+    // MERCURY_SMS_MAPPER's value (the names mapper_name gives), or false.
+    [[nodiscard]] static bool mapper_from_name(const char* name, MapperKind& kind) noexcept;
+
   private:
+    [[nodiscard]] std::uint8_t read_8k_window(std::uint16_t address) const noexcept;
+    // True when the write was a Korean mapper's alone; false sends it on to
+    // the Sega handling (korean_16k keeps the Sega registers too).
+    [[nodiscard]] bool write_korean(std::uint16_t address, std::uint8_t value) noexcept;
     mercury::core::RomImage rom_;
     MapperState mapper_;
     MapperKind kind_ = MapperKind::sega;
@@ -120,6 +181,11 @@ private:
     // $FFFC bit 3: the chip answers at $8000.
     bool eeprom_selected_ = false;
     std::uint16_t codemasters_checksum_ = 0;
+    // 8KB Korean mappers: the value last written for each window $0000,
+    // $2000, $4000, $6000, $8000, $A000. The ROM page is that value modulo
+    // the ROM's 8KB page count, worked out on every read, so any value is
+    // safe; Janggun keeps bit 7 in it as its bit-reversal switch.
+    std::array<std::uint16_t, 6> korean_pages_{0, 1, 0, 0, 0, 0};
 };
 
 }  // namespace mercury::gamegear

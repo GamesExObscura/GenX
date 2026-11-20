@@ -68,9 +68,39 @@ public:
         paddle_button_ = button;
     }
     [[nodiscard]] std::uint8_t paddle_position() const noexcept { return paddle_position_; }
+    // The Sports Pad: how far the ball rolled this frame on each axis, as the
+    // pad sends it (8 bits, two's complement, positive = left / up - the
+    // negated mouse movement Genesis Plus GX feeds it), and its two buttons.
+    void set_sports_pad(std::uint8_t x, std::uint8_t y, bool button1, bool button2) noexcept {
+        sports_pad_x_ = x;
+        sports_pad_y_ = y;
+        sports_pad_button1_ = button1;
+        sports_pad_button2_ = button2;
+    }
+    [[nodiscard]] std::uint8_t sports_pad_step() const noexcept { return sports_pad_step_; }
     // Port $3F: TH and TR direction (bits 0-3, 1 = input) and output level
     // (bits 4-7) for both controller ports.
-    void write_io_control(std::uint8_t value) noexcept { io_control_ = value; }
+    void write_io_control(std::uint8_t value) noexcept {
+        io_control_ = value;
+        // The Sports Pad steps to its next nibble on every edge the game
+        // drives on port 1's TH. As in Genesis Plus GX only a level written
+        // with TH set as an output counts; making it an input leaves the
+        // pad's idea of TH where it was. Followed whatever is plugged in -
+        // it is one compare - so the pad is in step the moment it is.
+        if ((value & 0x02) == 0) {
+            const bool th = (value & 0x20) != 0;
+            if (th != sports_pad_th_) {
+                sports_pad_th_ = th;
+                sports_pad_step_ = static_cast<std::uint8_t>((sports_pad_step_ + 1) & 3);
+                if (sports_pad_step_ == 1) {
+                    // A new X/Y pair starts: take this frame's movement, so a
+                    // pair read across a frame boundary is never half of each.
+                    sports_pad_latched_x_ = sports_pad_x_;
+                    sports_pad_latched_y_ = sports_pad_y_;
+                }
+            }
+        }
+    }
     [[nodiscard]] std::uint8_t io_control() const noexcept { return io_control_; }
     // A controller-port read with port 1's device applied to `value`, the
     // pad state the plain read produced. The beam's position at the moment of
@@ -281,6 +311,24 @@ private:
         io_control_ = 0xFF;
         paddle_high_nibble_ = true;
         paddle_reads_ = 0;
+        reset_sports_pad_state();
+    }
+    // Game Gear state version 8 appends the Sports Pad's sequencer.
+    template <typename Archive>
+    void visit_sports_pad_state(Archive& ar) {
+        ar(sports_pad_th_);
+        ar(sports_pad_step_);
+        ar(sports_pad_latched_x_);
+        ar(sports_pad_latched_y_);
+        if constexpr (Archive::loading()) {
+            sports_pad_step_ &= 3;
+        }
+    }
+    void reset_sports_pad_state() noexcept {
+        sports_pad_th_ = true;
+        sports_pad_step_ = 0;
+        sports_pad_latched_x_ = 0;
+        sports_pad_latched_y_ = 0;
     }
 
     // A loaded state can come from someone else - over netplay with a Gear
@@ -315,6 +363,17 @@ private:
     std::uint8_t io_control_ = 0xFF;
     bool paddle_high_nibble_ = true;
     std::uint8_t paddle_reads_ = 0;
+    // The Sports Pad: what the host says (not saved, like the paddle's
+    // knob), then its sequencer (saved): TH as the pad last saw it, the
+    // nibble it is on, and the pair it is sending.
+    std::uint8_t sports_pad_x_ = 0;
+    std::uint8_t sports_pad_y_ = 0;
+    bool sports_pad_button1_ = false;
+    bool sports_pad_button2_ = false;
+    bool sports_pad_th_ = true;
+    std::uint8_t sports_pad_step_ = 0;
+    std::uint8_t sports_pad_latched_x_ = 0;
+    std::uint8_t sports_pad_latched_y_ = 0;
 
   public:
     // Does this game touch the link cable at all, and when?

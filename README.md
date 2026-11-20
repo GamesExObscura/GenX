@@ -44,7 +44,8 @@ GenX does not come with any games or BIOS files. You need your own.
 - **Automatic** controller choice: GenX uses whatever pad is plugged in, and the
   keyboard when there's none.
 - 3-button and 6-button pads, with a saved controller profile for each player.
-- Master System Light Phaser and Paddle Control, aimed with the mouse.
+- Master System Light Phaser, Paddle Control and Sports Pad, played with the
+  mouse.
 - **Light guns.** The Menacer and the Justifier are aimed with the mouse. Two
   players can each use their own mouse with a Justifier.
 - **Miracle Piano Teaching System**, with an on-screen keyboard. The keyboard

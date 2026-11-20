@@ -52,6 +52,11 @@ constexpr KnownCartridge kKnown[] = {
     {0xA6FA42D0, SmsPeripheral::paddle},  // Galactic Protector
     {0x29BC7FAD, SmsPeripheral::paddle},  // Megumi Rescue
     {0x315917D4, SmsPeripheral::paddle},  // Woody Pop
+    // Sports Pad (issue #43), Genesis Plus GX's list. Not yet tried on the
+    // games themselves.
+    {0x41C948BF, SmsPeripheral::sports_pad},  // Sports Pad Soccer (Japan)
+    {0x0CB7E21F, SmsPeripheral::sports_pad},  // Great Ice Hockey
+    {0xE42E4998, SmsPeripheral::sports_pad},  // Sports Pad Football
 };
 
 // CARTRIDGES THAT NEED A EUROPEAN 50Hz CONSOLE (issue #12), by CRC32.

@@ -149,6 +149,7 @@
 #define IDM_SMS_PORT1_PAD 40541
 #define IDM_SMS_PORT1_PHASER 40542
 #define IDM_SMS_PORT1_PADDLE 40543
+#define IDM_SMS_PORT1_SPORTSPAD 40545
 // Emulation > Plug in light guns by game (Mega Drive / Sega CD).
 #define IDM_EMU_AUTO_GUN 40544
 // Emulation > Region (issue #35): which console a cartridge runs on.

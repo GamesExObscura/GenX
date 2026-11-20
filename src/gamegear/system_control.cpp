@@ -99,6 +99,29 @@ std::uint8_t SystemControl::read_controller(bool port_b, std::uint8_t value,
             }
             return value;
         }
+        case SmsPeripheral::sports_pad: {
+            // One nibble of the pair on the direction lines, picked by how
+            // many TH edges the game has driven (write_io_control): 1 X high,
+            // 2 X low, 3 Y high, 0 Y low. Buttons 1 and 2 on TL and TR, low
+            // when pressed. Port 1's TH on $DD is left as the pad path has it.
+            if (!port_b) {
+                std::uint8_t nibble = 0;
+                switch (sports_pad_step_ & 3) {
+                    case 1: nibble = static_cast<std::uint8_t>(sports_pad_latched_x_ >> 4); break;
+                    case 2: nibble = static_cast<std::uint8_t>(sports_pad_latched_x_ & 0x0F); break;
+                    case 3: nibble = static_cast<std::uint8_t>(sports_pad_latched_y_ >> 4); break;
+                    default: nibble = static_cast<std::uint8_t>(sports_pad_latched_y_ & 0x0F); break;
+                }
+                value = static_cast<std::uint8_t>((value & 0xC0) | nibble);
+                if (!sports_pad_button1_) {
+                    value |= 0x10;
+                }
+                if (!sports_pad_button2_) {
+                    value |= 0x20;
+                }
+            }
+            return value;
+        }
         case SmsPeripheral::control_pad:
         default:
             return value;

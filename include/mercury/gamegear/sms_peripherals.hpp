@@ -16,7 +16,12 @@ namespace mercury::gamegear {
 //   Paddle Control - the Japanese HPD-200. Eight bits of position sent four
 //     at a time on the direction lines, with TR low for the low nibble; the
 //     button is TL.
-enum class SmsPeripheral : std::uint8_t { control_pad, light_phaser, paddle };
+//   Sports Pad - the trackball (issue #43). The ball's movement, eight bits
+//     per axis, sent four bits at a time on the direction lines; every edge
+//     the game drives on TH steps to the next nibble (X high, X low, Y high,
+//     Y low). Buttons 1 and 2 are TL and TR.
+// sports_pad is appended so the values already in use keep their numbers.
+enum class SmsPeripheral : std::uint8_t { control_pad, light_phaser, paddle, sports_pad };
 
 struct SmsCartridgeDevice {
     SmsPeripheral peripheral = SmsPeripheral::control_pad;

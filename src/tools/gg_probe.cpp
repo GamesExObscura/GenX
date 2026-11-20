@@ -804,16 +804,20 @@ int main(int argc, char** argv) {
     // 256x192 picture) and MERCURY_SMS_PADDLE="v" sets a paddle (0-255); either
     // can instead be a script, "frame:x:y;frame:x:y" / "frame:v;frame:v", each
     // entry holding from its frame on. Button 1 presses (--press b1@F:N) are
-    // the trigger or the paddle's button. MERCURY_SMS_DEVICE=pad|phaser|paddle
-    // overrides the choice.
+    // the trigger or the paddle's button. MERCURY_SMS_DEVICE=pad|phaser|paddle|
+    // sportspad overrides the choice. A Sports Pad is rolled by the pad's
+    // directions (--press left@F:N rolls left 4 a frame) and its buttons are
+    // button 1 and 2.
     struct AimStep { int frame; int x; int y; };
     std::vector<AimStep> sms_aim{{0, 128, 96}};
     std::vector<std::pair<int, int>> sms_paddle{{0, 128}};
     if (const char* d = std::getenv("MERCURY_SMS_DEVICE"); d != nullptr && *d != '\0') {
         const std::string device(d);
         game_gear.mutable_system_control().set_peripheral(
-            device == "phaser" ? SmsPeripheral::light_phaser
-            : device == "paddle" ? SmsPeripheral::paddle : SmsPeripheral::control_pad);
+            device == "phaser"      ? SmsPeripheral::light_phaser
+            : device == "paddle"    ? SmsPeripheral::paddle
+            : device == "sportspad" ? SmsPeripheral::sports_pad
+                                    : SmsPeripheral::control_pad);
     }
     if (const char* a = std::getenv("MERCURY_SMS_AIM"); a != nullptr && *a != '\0') {
         sms_aim.clear();
@@ -859,7 +863,9 @@ int main(int argc, char** argv) {
         const auto device = game_gear.system_control().peripheral();
         if (device != SmsPeripheral::control_pad) {
             std::cout << "sms port 1: "
-                      << (device == SmsPeripheral::light_phaser ? "Light Phaser" : "Paddle Control")
+                      << (device == SmsPeripheral::light_phaser ? "Light Phaser"
+                          : device == SmsPeripheral::paddle     ? "Paddle Control"
+                                                                : "Sports Pad")
                       << " (phaser latch offset " << game_gear.cartridge_device().phaser_x_offset << ")\n";
         }
     }
@@ -954,6 +960,12 @@ int main(int argc, char** argv) {
             game_gear.mutable_system_control().set_phaser(aim.x, aim.y, on_screen, fire);
             game_gear.mutable_system_control().set_paddle(
                 static_cast<std::uint8_t>(std::clamp(paddle, 0, 255)), fire);
+            const auto& pad = game_gear.input_state();
+            const int roll_x = (pad.is_pressed(Button::left) ? 4 : 0) - (pad.is_pressed(Button::right) ? 4 : 0);
+            const int roll_y = (pad.is_pressed(Button::up) ? 4 : 0) - (pad.is_pressed(Button::down) ? 4 : 0);
+            game_gear.mutable_system_control().set_sports_pad(
+                static_cast<std::uint8_t>(roll_x & 0xFF), static_cast<std::uint8_t>(roll_y & 0xFF), fire,
+                pad.is_pressed(Button::button2));
         }
 
         last_line_irq_count = game_gear.vdp().debug_line_interrupt_count();

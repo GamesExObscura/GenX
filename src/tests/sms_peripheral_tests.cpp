@@ -1,5 +1,6 @@
-// The Master System's port 1 devices (issue #5): the Light Phaser and the
-// Paddle Control, as SystemControl answers a controller-port read.
+// The Master System's port 1 devices (issue #5): the Light Phaser, the
+// Paddle Control and the Sports Pad (issue #43), as SystemControl answers a
+// controller-port read.
 
 #include "mercury/gamegear/game_gear.hpp"
 #include "mercury/gamegear/sms_peripherals.hpp"
@@ -328,6 +329,54 @@ int main() {
         const auto dc = control.read_controller(false, 0xC0, 0, 0, latch);
         check((dc & 0x10) == 0, "the paddle's button is TL");
         check((dc & 0xC0) == 0xC0, "port 2's lines on $DC are untouched");
+    }
+
+    // --- Sports Pad (issue #43) -------------------------------------------
+    // Built from Genesis Plus GX's sportspad.c, not yet tried on the games.
+    {
+        check(mercury::gamegear::sms_device_for_rom(std::vector<std::uint8_t>{}).peripheral ==
+                  SmsPeripheral::control_pad,
+              "an empty ROM gets the pad");
+        SystemControl control;
+        control.reset();
+        control.set_peripheral(SmsPeripheral::sports_pad);
+        control.set_sports_pad(0x3C, 0xA5, false, false);
+        int latch = -1;
+        const auto nibble = [&] { return control.read_controller(false, 0xC0, 0, 0, latch) & 0x0F; };
+        // $3F = $FD: port 1's TH an output and high, where the pad starts -
+        // no edge. $DD drives it low.
+        control.write_io_control(0xFD);
+        check(control.sports_pad_step() == 0, "TH written high at power-on is no edge");
+        control.write_io_control(0xDD);
+        check(nibble() == 0x3, "first TH edge: X high nibble");
+        control.set_sports_pad(0x11, 0x22, false, false);  // a new frame mid-pair
+        control.write_io_control(0xFD);
+        check(nibble() == 0xC, "second edge: X low nibble, of the pair taken at the first");
+        control.write_io_control(0xDD);
+        check(nibble() == 0xA, "third edge: Y high nibble");
+        control.write_io_control(0xFD);
+        check(nibble() == 0x5, "fourth edge: Y low nibble");
+        control.write_io_control(0xDD);
+        check(nibble() == 0x1, "the next pair starts with the new frame's X");
+        // TH made an input leaves the pad's TH alone: no edge.
+        control.write_io_control(0xFF);
+        check(control.sports_pad_step() == 1, "TH switched to an input is no edge");
+        control.write_io_control(0xDD);
+        check(control.sports_pad_step() == 1, "...and neither is writing the level it already has");
+        // Buttons on TL / TR, low when pressed; port 2's lines untouched.
+        auto dc = control.read_controller(false, 0xC0, 0, 0, latch);
+        check((dc & 0x30) == 0x30, "no button: TL and TR high");
+        check((dc & 0xC0) == 0xC0, "port 2's lines on $DC are untouched");
+        control.set_sports_pad(0, 0, true, false);
+        dc = control.read_controller(false, 0xC0, 0, 0, latch);
+        check((dc & 0x30) == 0x20, "button 1 is TL");
+        control.set_sports_pad(0, 0, false, true);
+        dc = control.read_controller(false, 0xC0, 0, 0, latch);
+        check((dc & 0x30) == 0x10, "button 2 is TR");
+        check(control.read_controller(true, 0x5A, 0, 0, latch) == 0x5A, "$DD passes through");
+        // The sequencer is saved (state version 8) and reset clears it.
+        control.reset();
+        check(control.sports_pad_step() == 0, "reset puts the pad back at the start");
     }
 
     // --- The pad is untouched --------------------------------------------

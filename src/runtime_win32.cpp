@@ -230,7 +230,7 @@ enum class InputDevice { keyboard, xinput, dinput, mouse };
 
 // The Master System's port 1, chosen from the Emulation menu. Automatic is the
 // device the cartridge was made for (GameGear::cartridge_device).
-enum class SmsDeviceChoice { automatic, control_pad, light_phaser, paddle };
+enum class SmsDeviceChoice { automatic, control_pad, light_phaser, paddle, sports_pad };
 
 bool kind_is_light_gun(PadKind kind) {
     return kind == PadKind::justifier || kind == PadKind::menacer;
@@ -571,6 +571,10 @@ struct RuntimeState {
     // the mouse moves.
     int sms_paddle_position = 128;
     LONG sms_last_mouse_x = LONG_MIN;
+    // The Sports Pad rolls by how far the pointer moved since the last
+    // frame, so it needs the last position on both axes.
+    LONG sms_roll_last_x = LONG_MIN;
+    LONG sms_roll_last_y = LONG_MIN;
     // Emulation > Plug in light guns by game: a Mega Drive or Sega CD gun game
     // gets its gun in player 2's seat (port 2, where every gun goes) while it
     // runs, unless a player already has a gun or the piano. Player 2's own
@@ -3473,6 +3477,24 @@ void write_diagnostic_log(RuntimeState& state) {
         out << "frames drawn    : " << gg.vdp().frames_elapsed()
             << (gg.vdp().pal() ? "  (European 50Hz console)" : "") << "\n";
         out << gg.describe() << "\n";
+        {
+            // What is in the Master System's port 1 right now, and for the
+            // Sports Pad which nibble it is on (issue #43).
+            using mercury::gamegear::SmsPeripheral;
+            const auto& control = gg.system_control();
+            const auto device = control.peripheral();
+            out << "SMS port 1      : "
+                << (device == SmsPeripheral::light_phaser ? "Light Phaser"
+                    : device == SmsPeripheral::paddle     ? "Paddle Control"
+                    : device == SmsPeripheral::sports_pad ? "Sports Pad"
+                                                          : "Control Pad");
+            if (device == SmsPeripheral::sports_pad) {
+                out << " (on nibble " << static_cast<int>(control.sports_pad_step()) << ", $3F = $" << std::hex
+                    << std::uppercase << std::setw(2) << std::setfill('0') << static_cast<int>(control.io_control())
+                    << std::dec << std::setfill(' ') << ")";
+            }
+            out << "\n";
+        }
         out << "PSG: " << gg.psg().describe() << "\n";
         out << gg.psg().activity_summary() << "\n";
         set_status(state, L"wrote " + path.filename().wstring());
@@ -4608,6 +4630,7 @@ void load_settings(RuntimeState& state) {
             state.sms_port1 = value == "pad"      ? SmsDeviceChoice::control_pad
                               : value == "phaser" ? SmsDeviceChoice::light_phaser
                               : value == "paddle" ? SmsDeviceChoice::paddle
+                              : value == "sports_pad" ? SmsDeviceChoice::sports_pad
                                                   : SmsDeviceChoice::automatic;
         } else if (key == "view_scale") {
             const int scale = std::atoi(value.c_str());
@@ -4807,6 +4830,7 @@ void save_settings(const RuntimeState& state) {
         << (state.sms_port1 == SmsDeviceChoice::control_pad    ? "pad"
             : state.sms_port1 == SmsDeviceChoice::light_phaser ? "phaser"
             : state.sms_port1 == SmsDeviceChoice::paddle       ? "paddle"
+            : state.sms_port1 == SmsDeviceChoice::sports_pad   ? "sports_pad"
                                                                : "auto")
         << "\n";
     out << "view_scale=" << state.view_scale << "\n";
@@ -5497,6 +5521,7 @@ HMENU build_menu(RuntimeState& state) {
     AppendMenuW(sms_port, MF_STRING, IDM_SMS_PORT1_PAD, L"Control &Pad");
     AppendMenuW(sms_port, MF_STRING, IDM_SMS_PORT1_PHASER, L"&Light Phaser");
     AppendMenuW(sms_port, MF_STRING, IDM_SMS_PORT1_PADDLE, L"P&addle Control");
+    AppendMenuW(sms_port, MF_STRING, IDM_SMS_PORT1_SPORTSPAD, L"&Sports Pad");
     AppendMenuW(emulation, MF_POPUP, reinterpret_cast<UINT_PTR>(sms_port),
                 L"&Master System controller");
     HMENU region = CreatePopupMenu();
@@ -5916,10 +5941,13 @@ void sync_menu_state(const RuntimeState& state) {
     CheckMenuItem(state.menu, IDM_CD_32X, MF_BYCOMMAND | (state.cd_32x ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(state.menu, IDM_EMU_AUTO_GUN,
                   MF_BYCOMMAND | (state.auto_light_gun ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuRadioItem(state.menu, IDM_SMS_PORT1_AUTO, IDM_SMS_PORT1_PADDLE,
+    // By command: the group is every item from Automatic down to Sports Pad
+    // in the submenu, so the IDs need not be consecutive.
+    CheckMenuRadioItem(state.menu, IDM_SMS_PORT1_AUTO, IDM_SMS_PORT1_SPORTSPAD,
                        state.sms_port1 == SmsDeviceChoice::control_pad    ? IDM_SMS_PORT1_PAD
                        : state.sms_port1 == SmsDeviceChoice::light_phaser ? IDM_SMS_PORT1_PHASER
                        : state.sms_port1 == SmsDeviceChoice::paddle       ? IDM_SMS_PORT1_PADDLE
+                       : state.sms_port1 == SmsDeviceChoice::sports_pad   ? IDM_SMS_PORT1_SPORTSPAD
                                                                           : IDM_SMS_PORT1_AUTO,
                        MF_BYCOMMAND);
     EnableMenuItem(state.menu, IDM_CD_32X,
@@ -10608,6 +10636,7 @@ mercury::gamegear::SmsPeripheral sms_device_in_use(const RuntimeState& state) {
         case SmsDeviceChoice::control_pad: return SmsPeripheral::control_pad;
         case SmsDeviceChoice::light_phaser: return SmsPeripheral::light_phaser;
         case SmsDeviceChoice::paddle: return SmsPeripheral::paddle;
+        case SmsDeviceChoice::sports_pad: return SmsPeripheral::sports_pad;
         case SmsDeviceChoice::automatic:
         default: return state.game_gear.cartridge_device().peripheral;
     }
@@ -10641,6 +10670,34 @@ void update_sms_port1(RuntimeState& state) {
         control.set_phaser(static_cast<int>(x), static_cast<int>(y), on_screen, button);
         return;
     }
+    if (device == SmsPeripheral::sports_pad) {
+        // The ball rolls as far as the pointer moved over the picture since
+        // the last frame, in picture pixels; the pad's directions roll it
+        // 4 a frame. Leaving the picture stops it, and coming back does not
+        // count the jump.
+        int roll_x = 0;
+        int roll_y = 0;
+        if (on_screen) {
+            if (state.sms_roll_last_x != LONG_MIN) {
+                roll_x = static_cast<int>(x) - static_cast<int>(state.sms_roll_last_x);
+                roll_y = static_cast<int>(y) - static_cast<int>(state.sms_roll_last_y);
+            }
+            state.sms_roll_last_x = static_cast<LONG>(x);
+            state.sms_roll_last_y = static_cast<LONG>(y);
+        } else {
+            state.sms_roll_last_x = LONG_MIN;
+            state.sms_roll_last_y = LONG_MIN;
+        }
+        roll_x += (pad.is_pressed(Button::right) ? 4 : 0) - (pad.is_pressed(Button::left) ? 4 : 0);
+        roll_y += (pad.is_pressed(Button::down) ? 4 : 0) - (pad.is_pressed(Button::up) ? 4 : 0);
+        roll_x = std::clamp(roll_x, -127, 127);
+        roll_y = std::clamp(roll_y, -127, 127);
+        // The pad sends the movement negated - positive is left and up - as
+        // Genesis Plus GX feeds it from the mouse.
+        control.set_sports_pad(static_cast<std::uint8_t>(-roll_x & 0xFF), static_cast<std::uint8_t>(-roll_y & 0xFF),
+                               button, state.mouse_right_down || pad.is_pressed(Button::button2));
+        return;
+    }
     if (on_screen && at.x != state.sms_last_mouse_x) {
         const auto width = std::max<std::uint32_t>(static_cast<std::uint32_t>(state.presented_width), 2);
         state.sms_paddle_position = static_cast<int>(x * 255 / (width - 1));
@@ -10667,6 +10724,10 @@ void announce_sms_port1(RuntimeState& state) {
         case SmsPeripheral::paddle:
             set_status(state, L"Paddle Control in port 1: move the mouse left and right to turn it, "
                               L"click for its button (Emulation > Master System controller)");
+            break;
+        case SmsPeripheral::sports_pad:
+            set_status(state, L"Sports Pad in port 1: move the mouse over the picture to roll the ball, "
+                              L"left and right click for buttons 1 and 2 (Emulation > Master System controller)");
             break;
         default:
             break;
@@ -12589,6 +12650,9 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
                     return 0;
                 case IDM_SMS_PORT1_PADDLE:
                     choose_sms_port1(*state, SmsDeviceChoice::paddle);
+                    return 0;
+                case IDM_SMS_PORT1_SPORTSPAD:
+                    choose_sms_port1(*state, SmsDeviceChoice::sports_pad);
                     return 0;
                 case IDM_EMU_REGION_AUTO:
                     set_region_override(*state, 0);

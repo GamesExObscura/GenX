@@ -75,7 +75,8 @@ private:
     // 7: Master System mode's horizontal scroll for the next line (a late R8
     // write waits a line), and a sprite collision drawn but not yet flagged
     // (only with MERCURY_SMS_COL_AT_PIXEL=1).
-    // 8: the Korean 8KB mappers' windows (issue #49).
+    // 8: the Korean 8KB mappers' windows (issue #49) and the Sports Pad's
+    // nibble sequencer (issue #43).
     static constexpr std::uint32_t kStateVersion = 8;
 
     template <typename Archive>
@@ -114,8 +115,10 @@ private:
         }
         if (version >= 8) {
             cartridge_.visit_korean_state(ar);
+            system_control_.visit_sports_pad_state(ar);
         } else if constexpr (Archive::loading()) {
             cartridge_.reset_korean_windows();
+            system_control_.reset_sports_pad_state();
         }
     }
 

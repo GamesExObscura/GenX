@@ -37,6 +37,14 @@
   have not yet been tried on the actual cartridges. The Korean Galaxian
   (issue #44) is not in the list, so it still has to be looked at with
   the game itself.
+- **Master System Sports Pad** (issue #43), the trackball. Move the mouse
+  over the picture to roll the ball; the pad's directions roll it too.
+  The left and right mouse buttons (or the pad's buttons 1 and 2) are its
+  two buttons. GenX plugs it in by itself for Great Ice Hockey, Sports Pad
+  Football and Sports Pad Soccer. It can also be chosen from **Emulation →
+  Master System controller → Sports Pad**. The diagnostic log (**Ctrl+L**)
+  shows what is in port 1. This is built from documentation and has not yet
+  been tried with the three games.
 
 ### Fixed
 

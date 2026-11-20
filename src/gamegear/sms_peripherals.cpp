@@ -115,9 +115,18 @@ SmsCartridgeDevice sms_device_for_rom(const std::vector<std::uint8_t>& rom) noex
             break;
         }
     }
-    // Gangster Town and Wanted read the latch four counter steps earlier than
-    // the rest of the library.
-    if (crc == 0x5FC74D2A || crc == 0x5359762D) {
+    // Gangster Town reads the latch four counter steps earlier than the rest
+    // of the library. MEASURED (tests\gangster_edge.ps1): on the name entry
+    // screen at 16, the R box drawn at x 120-143 takes shots aimed at 120 to
+    // about 141, and S (drawn from 152) from 150.
+    //
+    // Wanted is NOT one of them, although Genesis Plus GX pairs it with
+    // Gangster Town (issue #25, "fires to the left of the crosshair").
+    // MEASURED (tests\wanted_edge.ps1) on its level select screen, LEVEL 02
+    // drawn at x 104-159: at 16 it took shots aimed at 114-167, about nine
+    // pixels to the right of the box, so every shot landed left of the sight;
+    // at the default 20 it takes 106-159.
+    if (crc == 0x5FC74D2A) {
         device.phaser_x_offset = 16;
     }
     for (const auto pal_crc : kNeedsPal) {

@@ -61,6 +61,14 @@
   began, so the music code ran on half-cleared data and switched itself
   off. GenX now runs this game's processor with the timing that finishes
   the clear in time, and the music plays throughout.
+- **Wanted: Light Phaser shots land where you aim** (issue #25). Shots
+  counted about nine pixels left of the sight. GenX had Wanted down as
+  reading the gun's position earlier than other games, as Gangster Town
+  does, following Genesis Plus GX's list. Measured on Wanted's level
+  select screen, it reads it like the rest: at the usual setting each
+  LEVEL box takes the shots aimed inside it and no others. Gangster
+  Town, measured the same way on its name entry screen, keeps its own
+  setting.
 - **Sonic's Edusoft (prototype) now starts** (issue #38). On a real Master
   System the BIOS runs before the cartridge and leaves the video chip set
   up, with its frame interrupt switched on. This prototype counts on that:

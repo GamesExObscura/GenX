@@ -819,6 +819,12 @@ int main(int argc, char** argv) {
             : device == "sportspad" ? SmsPeripheral::sports_pad
                                     : SmsPeripheral::control_pad);
     }
+    // MERCURY_SMS_PHASER_OFFSET=n replaces the cartridge's Light Phaser latch
+    // offset (issue #25: measuring where a game counts a shot).
+    if (const char* o = std::getenv("MERCURY_SMS_PHASER_OFFSET"); o != nullptr && *o != '\0') {
+        game_gear.mutable_system_control().set_phaser_x_offset(std::atoi(o));
+        std::cout << "phaser latch offset: " << std::atoi(o) << " (MERCURY_SMS_PHASER_OFFSET)\n";
+    }
     if (const char* a = std::getenv("MERCURY_SMS_AIM"); a != nullptr && *a != '\0') {
         sms_aim.clear();
         std::string text(a);

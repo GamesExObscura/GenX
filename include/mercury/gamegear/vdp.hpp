@@ -44,6 +44,11 @@ public:
     static constexpr std::uint32_t kSpriteLatchCycle = 211;
 
     void reset() noexcept;
+    // The registers as the Master System's US/European v1.3 BIOS leaves them
+    // when it hands over to the cartridge, read off the BIOS itself run up to
+    // its hand-over (issue #38): R0=$36, R1=$E0 (display and frame interrupts
+    // on), R2-R5=$FF, R6=$FB, R7-R9=$00, R10=$FF. Not counted as writes.
+    void load_bios_handover_registers() noexcept;
     // Must be set before reset() so the frame buffer is sized correctly.
     void set_display_mode(DisplayMode mode) noexcept;
     [[nodiscard]] DisplayMode display_mode() const noexcept { return mode_; }

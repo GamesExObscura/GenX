@@ -860,6 +860,18 @@ void Vdp::set_display_mode(DisplayMode mode) noexcept {
     mode_ = mode;
 }
 
+void Vdp::load_bios_handover_registers() noexcept {
+    static constexpr std::array<std::uint8_t, 11> kBiosHandover{0x36, 0xE0, 0xFF, 0xFF, 0xFF, 0xFF,
+                                                                0xFB, 0x00, 0x00, 0x00, 0xFF};
+    for (std::size_t index = 0; index < kBiosHandover.size(); ++index) {
+        registers_[index] = kBiosHandover[index];
+    }
+    hscroll_source_ = registers_[8];
+    hscroll_deferred_ = -1;
+    line_counter_ = registers_[10];
+    latch_sprite_registers();
+}
+
 bool Vdp::extended_display() const noexcept {
     return extended_line_mode(registers_);
 }

@@ -126,6 +126,17 @@ SmsCartridgeDevice sms_device_for_rom(const std::vector<std::uint8_t>& rom) noex
             break;
         }
     }
+    // CARTRIDGES THAT NEED THE VDP AS THE BIOS LEAVES IT (issue #38).
+    // Sonic's Edusoft (prototype), D9096263, VERIFIED: it clears RAM, sets
+    // the mapper, enables interrupts and waits at $5BD8 for its frame
+    // interrupt handler to set $C5C5 - before it has written a single VDP
+    // register. With all registers zero, frame interrupts are off and it
+    // waits forever on a black screen. The US/European v1.3 BIOS, run here up
+    // to its hand-over at $035A with a test cartridge, leaves R1 = $E0
+    // (display and frame interrupts on); with that the game boots.
+    if (crc == 0xD9096263) {
+        device.needs_bios_vdp = true;
+    }
     return device;
 }
 

@@ -61,6 +61,14 @@
   began, so the music code ran on half-cleared data and switched itself
   off. GenX now runs this game's processor with the timing that finishes
   the clear in time, and the music plays throughout.
+- **Sonic's Edusoft (prototype) now starts** (issue #38). On a real Master
+  System the BIOS runs before the cartridge and leaves the video chip set
+  up, with its frame interrupt switched on. This prototype counts on that:
+  it waits for its first frame interrupt before setting anything up
+  itself. GenX starts cartridges without a BIOS, so the interrupt never
+  came and the screen stayed black. GenX now starts this game with the
+  video chip as the US/European BIOS v1.3 leaves it, values read off the
+  BIOS itself, and it plays.
 - **Micro Machines (Game Gear): no more glitchy track when driving up the
   screen** (issue #41). The Game Gear's screen shows the middle 144 lines
   of the picture. In the taller 224-line mode that Micro Machines races in,

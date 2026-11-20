@@ -379,6 +379,28 @@ int main() {
         check(control.sports_pad_step() == 0, "reset puts the pad back at the start");
     }
 
+    // --- The VDP as the BIOS hands it over (issue #38) ----------------------
+    // Values read off the US/European v1.3 BIOS run up to its hand-over.
+    {
+        mercury::gamegear::Vdp vdp;
+        vdp.set_display_mode(mercury::gamegear::Vdp::DisplayMode::master_system);
+        vdp.reset();
+        check((vdp.register_value(1) & 0x20) == 0, "power-on without a BIOS: frame interrupts off");
+        vdp.load_bios_handover_registers();
+        static constexpr std::uint8_t kExpected[11] = {0x36, 0xE0, 0xFF, 0xFF, 0xFF, 0xFF,
+                                                       0xFB, 0x00, 0x00, 0x00, 0xFF};
+        bool all = true;
+        for (int index = 0; index < 11; ++index) {
+            all = all && vdp.register_value(static_cast<std::size_t>(index)) == kExpected[index];
+        }
+        check(all, "BIOS hand-over: R0-R10 = 36 E0 FF FF FF FF FB 00 00 00 FF");
+        check(vdp.display_enabled(), "...display on");
+        check(vdp.register_write_count() == 0, "...and not counted as game writes");
+        std::vector<std::uint8_t> other(0x8000, 0x00);
+        check(!mercury::gamegear::sms_device_for_rom(other).needs_bios_vdp,
+              "an unknown cartridge starts without the BIOS state");
+    }
+
     // --- The pad is untouched --------------------------------------------
     {
         SystemControl control;

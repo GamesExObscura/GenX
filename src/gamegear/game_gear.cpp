@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <sstream>
 
 namespace mercury::gamegear {
@@ -49,15 +50,16 @@ mercury::core::RomLoadResult GameGear::load_rom(const std::filesystem::path& pat
         };
     }
 
-    reset();
-    // Per-cartridge serial quirk, applied after reset because reset clears it.
-    system_control_.set_tx_holding_register(wants_tx_holding_register(result.image.bytes));
     // A Master System Light Phaser or paddle game gets its device plugged in;
     // everything else, and every Game Gear game, the pad. The host can still
-    // choose another.
+    // choose another. Worked out before the reset, which needs to know whether
+    // the cartridge wants the VDP as the BIOS leaves it.
     cartridge_device_ = vdp_.display_mode() == Vdp::DisplayMode::master_system
                             ? sms_device_for_rom(result.image.bytes)
                             : SmsCartridgeDevice{};
+    reset();
+    // Per-cartridge serial quirk, applied after reset because reset clears it.
+    system_control_.set_tx_holding_register(wants_tx_holding_register(result.image.bytes));
     system_control_.set_peripheral(cartridge_device_.peripheral);
     system_control_.set_phaser_x_offset(cartridge_device_.phaser_x_offset);
     // A European-only Master System cartridge gets a 50Hz console; every other
@@ -123,6 +125,26 @@ void GameGear::reset() noexcept {
     // writes - silently rewrites its own bank registers. 0xDFF0 is the
     // conventional Master System value.
     cpu_.set_stack_pointer(kPowerOnStackPointer);
+    // The VDP as the BIOS leaves it, for the Master System cartridges that
+    // rely on it (SmsCartridgeDevice::needs_bios_vdp, issue #38). Measured
+    // with MERCURY_SMS_BIOS_VDP=1 (every Master System cartridge) or =0
+    // (none).
+    if (vdp_.display_mode() == Vdp::DisplayMode::master_system) {
+        bool bios_vdp = cartridge_device_.needs_bios_vdp;
+        if (const char* all = std::getenv("MERCURY_SMS_BIOS_VDP"); all != nullptr && *all != '\0') {
+            bios_vdp = *all != '0';
+        }
+        if (bios_vdp) {
+            vdp_.load_bios_handover_registers();
+        }
+    }
+    // Diagnostic: MERCURY_SMS_VDP_R1=<hex> pre-loads VDP register 1 as if a
+    // BIOS had left it so (issue #38, Sonic's Edusoft waits for a frame
+    // interrupt before it sets the VDP up itself).
+    if (const char* r1 = std::getenv("MERCURY_SMS_VDP_R1"); r1 != nullptr && *r1 != '\0') {
+        vdp_.write_control(static_cast<std::uint8_t>(std::strtoul(r1, nullptr, 16)));
+        vdp_.write_control(0x81);
+    }
     synchronize_interrupts();
 }
 

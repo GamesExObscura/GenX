@@ -33,6 +33,10 @@ struct SmsCartridgeDevice {
     // #12): run it on PAL timing. The header can't say so - "export" covers
     // both.
     bool needs_pal = false;
+    // Made for a console whose BIOS runs first, and relying on the VDP state
+    // the BIOS hands over - frame interrupts on - instead of setting the VDP
+    // up itself before waiting for one (issue #38).
+    bool needs_bios_vdp = false;
 };
 
 [[nodiscard]] std::uint32_t crc32(const std::uint8_t* data, std::size_t size) noexcept;

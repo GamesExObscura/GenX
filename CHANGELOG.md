@@ -61,6 +61,13 @@
   began, so the music code ran on half-cleared data and switched itself
   off. GenX now runs this game's processor with the timing that finishes
   the clear in time, and the music plays throughout.
+- **F-16 Fighter: the flight is drawn properly** (issue #46). The Master
+  System's video chip still has the older display modes of the SG-1000's
+  chip, and F-16 Fighter, a conversion of an MSX game, flies in one of
+  them. GenX only knew the Master System's own mode, so the cockpit came
+  out as stripes. All four older modes are in now, with their sprites
+  and fixed colours. The heading tape, altitude ladder, gunsight, enemy
+  planes and instrument panel all show.
 - **Wanted: Light Phaser shots land where you aim** (issue #25). Shots
   counted about nine pixels left of the sight. GenX had Wanted down as
   reading the gun's position earlier than other games, as Gangster Town

@@ -121,6 +121,59 @@ int main() {
     check(!red_at(vdp, 14, 16), "8x16 written after the latch point does not reach row 14");
     check(red_at(vdp, 15, 16), "...and does reach row 15 (the sprite's second tile row)");
 
+    // TMS9918 GRAPHICS II ON THE MASTER SYSTEM (issue #46, F-16 Fighter):
+    // with M4 off the VDP draws the SG-1000 modes, in fixed colours.
+    {
+        Vdp sms;
+        sms.set_display_mode(Vdp::DisplayMode::master_system);
+        sms.reset();
+        set_register(sms, 0, 0x02);  // M3: Graphics II, M4 off
+        set_register(sms, 1, 0x40);  // display on, 8x8 sprites
+        set_register(sms, 2, 0x06);  // names at $1800
+        set_register(sms, 3, 0xFF);  // colours at $2000
+        set_register(sms, 4, 0x03);  // patterns at $0000
+        set_register(sms, 5, 0x36);  // sprite table at $1B00
+        set_register(sms, 6, 0x07);  // sprite patterns at $3800
+        set_register(sms, 7, 0x04);  // backdrop: dark blue
+        set_vram_address(sms, 0x1800);  // top-left character: 1
+        sms.write_data(1);
+        set_vram_address(sms, 0x1900);  // row 8 (the second section): 1
+        sms.write_data(1);
+        set_vram_address(sms, 0x0008);  // section 0, character 1, row 0
+        sms.write_data(0xF0);
+        set_vram_address(sms, 0x2008);  // its colours: white on dark red, then
+        sms.write_data(0xF6);           // row 1 all transparent
+        sms.write_data(0x00);
+        set_vram_address(sms, 0x0808);  // section 1, character 1, row 0
+        sms.write_data(0x0F);
+        set_vram_address(sms, 0x2808);  // medium green on white
+        sms.write_data(0x2F);
+        set_vram_address(sms, 0x1B00);  // sprite 0: Y 99, X 40, pattern 2,
+        sms.write_data(99);             // light red; then the end marker
+        sms.write_data(40);
+        sms.write_data(2);
+        sms.write_data(0x09);
+        sms.write_data(0xD0);
+        set_vram_address(sms, 0x3810);  // sprite pattern 2: solid
+        for (int row = 0; row < 8; ++row) {
+            sms.write_data(0xFF);
+        }
+        sms.advance_cycles((43 + 112) * Vdp::kCpuCyclesPerScanline);
+        const auto pixel = [&sms](unsigned row, unsigned column) {
+            const auto& rgb = sms.presented_frame_pixels();
+            const auto index = (row * Vdp::kMasterSystemWidth + column) * 3;
+            return (static_cast<unsigned>(rgb[index]) << 16) | (static_cast<unsigned>(rgb[index + 1]) << 8) |
+                   rgb[index + 2];
+        };
+        check(pixel(0, 0) == 0xFFFFFF, "Graphics II: a set pattern bit is the foreground (white)");
+        check(pixel(0, 4) == 0x550000, "...a clear bit the background (dark red)");
+        check(pixel(1, 0) == 0x000055, "...colour 0 shows the backdrop (dark blue)");
+        check(pixel(64, 0) == 0xFFFFFF && pixel(64, 4) == 0x00AA00,
+              "the second section takes its own patterns and colours");
+        check(pixel(99, 40) == 0x000055 && pixel(100, 40) == 0xFF0000,
+              "a sprite's first row is the line after its Y, in its own colour");
+    }
+
     // A VERSION 4 SAVE STATE STILL LOADS. Version 5 appended the 3-byte sprite
     // latch; a file from before it is the same bytes without them, and the
     // live registers stand in for the latch.

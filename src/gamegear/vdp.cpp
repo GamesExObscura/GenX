@@ -980,6 +980,196 @@ void Vdp::sanitize_loaded() noexcept {
     }
 }
 
+namespace {
+
+// ---- The TMS9918 modes (issue #46) ----------------------------------------
+//
+// With M4 (R0 bit 2) clear, the Master System VDP falls back to the modes of
+// the TMS9918 it grew out of - the SG-1000's chip. F-16 Fighter, an MSX
+// conversion, draws its whole flight in Graphics II; GenX drew everything in
+// Mode 4 and its flight came out as stripes. Built from Genesis Plus GX's
+// renderer (render_bg_m0/m1/m2/m3, render_obj_tms, tms_crom):
+//   mode    = M1 (R1 bit 4), M2 (R1 bit 3), M3 (R0 bit 1), in TMS names.
+//   none    Graphics I: 32x24 characters, a colour byte per 8 characters.
+//   M3      Graphics II: three 256-character sections (64 lines each), a
+//           colour byte per pattern row; R3 bits 0-6 and R4 bits 0-1 AND-mask
+//           the colour and pattern table addresses (TMS9918 / SMS1 VDP).
+//   M2      Multicolor: 4x4 blocks, two colours per pattern byte.
+//   M1      Text: 40 columns of 6 pixels between 8-pixel borders, R7's two
+//           colours, no sprites.
+//   M1+M2   invalid: 4 pixels of R7's high colour, 2 of its low, repeating.
+// Colours come from a fixed table, not CRAM: the TMS9918's 16 as the Master
+// System's --BBGGRR values. Colour 0 is transparent and shows the backdrop
+// (R7 bits 0-3). No scrolling, 192 lines.
+constexpr std::uint8_t kTmsColours[16] = {0x00, 0x00, 0x08, 0x0C, 0x10, 0x30, 0x01, 0x3C,
+                                          0x02, 0x03, 0x05, 0x0F, 0x04, 0x33, 0x15, 0x3F};
+
+struct TmsLineFlags {
+    bool collision = false;
+    // The sprite that would have been the fifth on the line, or -1.
+    int fifth_sprite = -1;
+};
+
+std::array<std::uint8_t, 3> tms_rgb(std::uint8_t colour) {
+    const auto value = kTmsColours[colour & 0x0F];
+    const auto expand2 = [](std::uint8_t pair) {
+        const auto p = static_cast<std::uint8_t>(pair & 0x03);
+        return static_cast<std::uint8_t>((p << 6) | (p << 4) | (p << 2) | p);
+    };
+    return {expand2(value), expand2(static_cast<std::uint8_t>(value >> 2)),
+            expand2(static_cast<std::uint8_t>(value >> 4))};
+}
+
+TmsLineFlags render_tms_scanline(std::uint8_t* out,
+                                 const std::array<std::uint8_t, Vdp::kVramSize>& vram,
+                                 const std::array<std::uint8_t, 16>& registers,
+                                 const std::array<std::uint8_t, 16>& sprite_registers,
+                                 std::size_t line,
+                                 bool display_on) {
+    TmsLineFlags flags;
+    const auto backdrop = static_cast<std::uint8_t>(registers[7] & 0x0F);
+    // The TMS colour of every pixel of the line; 0 = transparent (backdrop).
+    std::array<std::uint8_t, kMapWidthPixels> colour{};
+    const auto at = [&vram](std::size_t address) { return vram[address & 0x3FFF]; };
+
+    if (display_on) {
+        const bool m1 = (registers[1] & 0x10) != 0;
+        const bool m2 = (registers[1] & 0x08) != 0;
+        const bool m3 = (registers[0] & 0x02) != 0;
+        const std::size_t name_base = (static_cast<std::size_t>(registers[2]) << 10) & 0x3C00;
+        const std::size_t row = line >> 3;
+        const std::size_t fine = line & 7;
+        // Graphics II's three sections, and the "extended" pattern table the
+        // M3 bit gives Text and Multicolor too.
+        const std::size_t section_base = 0x2000 + ((line & 0xC0) << 5);
+        const std::size_t pg_mask = (~std::size_t{0x3800} ^ (static_cast<std::size_t>(registers[4]) << 11)) & 0x3FFF;
+        const std::size_t ct_mask = (~std::size_t{0x3FC0} ^ (static_cast<std::size_t>(registers[3]) << 6)) & 0x3FFF;
+        const std::size_t pg_plain = (static_cast<std::size_t>(registers[4]) << 11) & 0x3800;
+        const auto fg = static_cast<std::uint8_t>(registers[7] >> 4);
+        const auto bg = static_cast<std::uint8_t>(registers[7] & 0x0F);
+
+        if (m1 && m2) {
+            for (std::size_t x = 8; x < 248; ++x) {
+                colour[x] = ((x - 8) % 6) < 4 ? fg : bg;
+            }
+        } else if (m1) {
+            const std::size_t pg = m3 ? (section_base & pg_mask) : pg_plain;
+            for (std::size_t column = 0; column < 40; ++column) {
+                const auto name = at(name_base + row * 40 + column);
+                const auto pattern = at(pg + static_cast<std::size_t>(name) * 8 + fine);
+                for (std::size_t bit = 0; bit < 6; ++bit) {
+                    colour[8 + column * 6 + bit] = ((pattern >> (7 - bit)) & 1) != 0 ? fg : bg;
+                }
+            }
+        } else if (m2) {
+            const std::size_t pg = m3 ? (section_base & pg_mask) : pg_plain;
+            for (std::size_t column = 0; column < 32; ++column) {
+                const auto name = at(name_base + row * 32 + column);
+                const auto block = at(pg + static_cast<std::size_t>(name) * 8 + ((line >> 2) & 7));
+                for (std::size_t x = 0; x < 8; ++x) {
+                    colour[column * 8 + x] = static_cast<std::uint8_t>(x < 4 ? block >> 4 : block & 0x0F);
+                }
+            }
+        } else {
+            for (std::size_t column = 0; column < 32; ++column) {
+                const std::size_t name = at(name_base + row * 32 + column);
+                std::uint8_t pattern = 0;
+                std::uint8_t colours = 0;
+                if (m3) {
+                    pattern = at((section_base & pg_mask) + fine + name * 8);
+                    colours = at((section_base & ct_mask) + fine + ((name * 8) & ct_mask));
+                } else {
+                    pattern = at(pg_plain + name * 8 + fine);
+                    colours = at(((static_cast<std::size_t>(registers[3]) << 6) & 0x3FC0) + (name >> 3));
+                }
+                for (std::size_t x = 0; x < 8; ++x) {
+                    colour[column * 8 + x] = ((pattern >> (7 - x)) & 1) != 0
+                                                 ? static_cast<std::uint8_t>(colours >> 4)
+                                                 : static_cast<std::uint8_t>(colours & 0x0F);
+                }
+            }
+        }
+
+        // Sprites: 32 of them, none in Text mode. A lower number is in front;
+        // a transparent (colour 0) sprite lets the ones behind show, but its
+        // pattern still collides.
+        if (!m1) {
+            const std::size_t sat = (static_cast<std::size_t>(sprite_registers[5]) << 7) & 0x3F80;
+            const std::size_t spg = (static_cast<std::size_t>(sprite_registers[6]) << 11) & 0x3800;
+            const int size = (sprite_registers[1] & 0x02) != 0 ? 16 : 8;
+            const int magnify = sprite_registers[1] & 0x01;
+            std::array<bool, kMapWidthPixels> pattern_here{};
+            std::array<bool, kMapWidthPixels> painted{};
+            int on_line = 0;
+            for (int index = 0; index < 32; ++index) {
+                const std::size_t entry = sat + static_cast<std::size_t>(index) * 4;
+                int top = at(entry);
+                if (top == 0xD0) {
+                    break;
+                }
+                if (top >= 224) {
+                    top -= 256;
+                }
+                // A sprite's first row is on the line after its Y.
+                int dy = static_cast<int>(line) - (top + 1);
+                if (dy < 0) {
+                    continue;
+                }
+                dy >>= magnify;
+                if (dy >= size) {
+                    continue;
+                }
+                if (++on_line > 4) {
+                    flags.fifth_sprite = index;
+                    break;
+                }
+                int left = at(entry + 1);
+                std::size_t name = at(entry + 2);
+                const auto attributes = at(entry + 3);
+                if ((attributes & 0x80) != 0) {
+                    left -= 32;  // the early clock bit
+                }
+                const auto sprite_colour = static_cast<std::uint8_t>(attributes & 0x0F);
+                if (size == 16) {
+                    name &= 0xFC;
+                }
+                const int width = size << magnify;
+                for (int px = 0; px < width; ++px) {
+                    const int x = left + px;
+                    if (x < 0 || x >= static_cast<int>(kMapWidthPixels)) {
+                        continue;
+                    }
+                    const int column = px >> magnify;
+                    const std::size_t address = spg + name * 8 + static_cast<std::size_t>(dy) +
+                                                (column >= 8 ? 16 : 0);
+                    if (((at(address) >> (7 - (column & 7))) & 1) == 0) {
+                        continue;
+                    }
+                    const auto ux = static_cast<std::size_t>(x);
+                    if (pattern_here[ux]) {
+                        flags.collision = true;
+                    }
+                    pattern_here[ux] = true;
+                    if (sprite_colour != 0 && !painted[ux]) {
+                        painted[ux] = true;
+                        colour[ux] = sprite_colour;
+                    }
+                }
+            }
+        }
+    }
+
+    for (std::size_t x = 0; x < kMapWidthPixels; ++x) {
+        const auto rgb = tms_rgb(colour[x] != 0 ? colour[x] : backdrop);
+        out[x * 3 + 0] = rgb[0];
+        out[x * 3 + 1] = rgb[1];
+        out[x * 3 + 2] = rgb[2];
+    }
+    return flags;
+}
+
+}  // namespace
+
 void Vdp::advance_cycles(std::uint32_t cpu_cycles) noexcept {
     if (frame_interrupt_assert_delay_cycles_ > 0) {
         frame_interrupt_assert_delay_cycles_ =
@@ -1026,7 +1216,22 @@ void Vdp::advance_cycles(std::uint32_t cpu_cycles) noexcept {
         const auto viewport_start =
             area_start + viewport_y_offset(mode_, registers_);
         const auto viewport_end = viewport_start + visible_height();
-        if (scanline_ >= viewport_start && scanline_ < viewport_end) {
+        if (scanline_ >= viewport_start && scanline_ < viewport_end &&
+            mode_ == DisplayMode::master_system && (registers_[0] & 0x04) == 0) {
+            // M4 off: one of the TMS9918 modes (issue #46).
+            const auto visible_y = scanline_ - viewport_start;
+            const auto flags = render_tms_scanline(
+                presented_frame_pixels_.data() + static_cast<std::ptrdiff_t>(visible_y * visible_width() * 3),
+                vram_, registers_, sprite_registers(), visible_y, display_enabled());
+            if (flags.collision) {
+                status_ |= 0x20;
+            }
+            // The fifth sprite's number goes in bits 0-4 with the flag, and
+            // stays until the status is read.
+            if (flags.fifth_sprite >= 0 && (status_ & 0x40) == 0) {
+                status_ = static_cast<std::uint8_t>((status_ & 0xE0) | 0x40 | (flags.fifth_sprite & 0x1F));
+            }
+        } else if (scanline_ >= viewport_start && scanline_ < viewport_end) {
             const auto visible_y = scanline_ - viewport_start;
             const auto display_on = display_enabled();
             const auto background = render_background_scanline(

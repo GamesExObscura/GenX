@@ -61,6 +61,13 @@
   began, so the music code ran on half-cleared data and switched itself
   off. GenX now runs this game's processor with the timing that finishes
   the clear in time, and the music plays throughout.
+- **Desert Strike (Master System): Pause brings up the map** (issue #39).
+  Pressing Pause froze the game, apart from the odd lucky press. The
+  console's Pause button interrupts the processor, and Desert Strike
+  ends its pause routine with an instruction (RETI) that, on the real
+  processor, switches the game's other interrupts back on. GenX's
+  processor left them off, so the game stopped. It now behaves like the
+  real chip, and Pause opens the map and resumes every time.
 - **F-16 Fighter: the flight is drawn properly** (issue #46). The Master
   System's video chip still has the older display modes of the SG-1000's
   chip, and F-16 Fighter, a conversion of an MSX game, flies in one of

@@ -594,6 +594,42 @@ void test_bit_7_iy_displacement() {
     expect((regs.f & 0x10) != 0, "BIT 7,(IY+d) should set half-carry.");
 }
 
+// An NMI handler that returns with RETI gets interrupts back as they were,
+// like RETN: every ED-prefixed return copies IFF2 to IFF1. Desert Strike's
+// Master System pause handler (issue #39) is exactly that, and froze while
+// RETI left IFF1 off.
+void test_reti_after_nmi_restores_iff1() {
+    for (const bool enabled_before : {true, false}) {
+        RamBus bus;
+        mercury::core::Z80Cpu cpu;
+        cpu.attach_bus(bus.callbacks());
+        cpu.reset();
+        bus.memory[0x0000] = 0x31;  // LD SP,$DFF0
+        bus.memory[0x0001] = 0xF0;
+        bus.memory[0x0002] = 0xDF;
+        bus.memory[0x0003] = enabled_before ? 0xFB : 0xF3;  // EI or DI
+        bus.memory[0x0004] = 0x00;  // NOP (EI takes effect after it)
+        bus.memory[0x0005] = 0x00;  // NOP
+        bus.memory[0x0066] = 0xED;  // RETI
+        bus.memory[0x0067] = 0x4D;
+        for (int i = 0; i < 3; ++i) {
+            (void)cpu.step();
+        }
+        expect(cpu.interrupts_enabled() == enabled_before, "EI/DI should set IFF1 before the NMI.");
+        cpu.request_non_maskable_interrupt();
+        (void)cpu.step();  // takes the NMI
+        expect(cpu.registers().pc == 0x0066 || cpu.registers().pc == 0x0068,
+               "the NMI should go to $0066.");
+        if (cpu.registers().pc == 0x0066) {
+            expect(!cpu.interrupts_enabled(), "IFF1 should be off inside the NMI handler.");
+            (void)cpu.step();  // RETI
+        }
+        expect(cpu.interrupts_enabled() == enabled_before,
+               enabled_before ? "RETI from an NMI should turn interrupts back on."
+                              : "RETI from an NMI should leave interrupts off if they were off.");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -619,6 +655,7 @@ int main() {
         {"ld_bc_indirect_roundtrip", test_ld_bc_indirect_roundtrip},
         {"srl_d_rr_e_shift_pair", test_srl_d_rr_e_shift_pair},
         {"bit_7_iy_displacement", test_bit_7_iy_displacement},
+        {"reti_after_nmi_restores_iff1", test_reti_after_nmi_restores_iff1},
     };
 
     int failures = 0;

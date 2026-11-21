@@ -2037,13 +2037,14 @@ Z80StepResult Z80Cpu::service_interrupts() noexcept {
     if ((maskable_interrupt_pending_ || maskable_interrupt_line_) && iff1_ && ei_delay_ == 0) {
         maskable_interrupt_pending_ = false;
         halted_ = false;
-        // Per the Zilog Z80 manual: when a maskable interrupt is accepted,
-        // IFF1 is cleared but IFF2 retains its current value. IFF2 is the
-        // "shadow" copy that exists specifically so RETN can restore IFF1
-        // after an NMI. Clearing both here was an off-by-one that made
-        // LD A,I report the wrong IFF state via the PV flag, and could
-        // prevent later RETN sequences from restoring IFF1 correctly.
+        // An accepted maskable interrupt resets BOTH flip-flops (Zilog's Z80
+        // manual; MAME's z80 does the same). Only an NMI keeps IFF2, as the
+        // copy RETN/RETI put back. This used to clear IFF1 alone, which was
+        // harmless while RETI ignored IFF2; with RETI copying IFF2 back
+        // (issue #39) it re-enabled interrupts at the end of every handler
+        // that returns without EI - most Mega Drive sound drivers.
         iff1_ = false;
+        iff2_ = false;
 
         switch (interrupt_mode_) {
             case Z80InterruptMode::mode1: {
@@ -2709,9 +2710,17 @@ Z80StepResult Z80Cpu::step_ed_prefixed() noexcept {
         case 0x5D:
         case 0x6D:
         case 0x7D: {
-            // RETI: pop PC. On a single Z80 system this is equivalent to RET
-            // but is still a distinct instruction; we keep IFF state intact.
+            // RETI: pop PC, and - like RETN, and like every ED-prefixed return
+            // on a real Z80 - copy IFF2 -> IFF1 (MAME's Z80 does the same).
+            // Outside an NMI handler IFF1 and IFF2 are always equal (EI/DI set
+            // both, an interrupt clears both), so this only changes an NMI
+            // handler that returns with RETI: interrupts come back on as they
+            // were before the NMI. Desert Strike (SMS, issue #39) has exactly
+            // that pause handler at $0066 - set a flag, RETI - and leaving IFF1
+            // off froze it, unless the NMI happened to land just before the
+            // game's own EI.
             registers_.pc = pop16();
+            iff1_ = iff2_;
             result.cycles = 14;
             result.message = "RETI";
             break;

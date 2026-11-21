@@ -178,6 +178,7 @@ void Vdp::reset() noexcept {
     first_word_written_ = false;
     pending_first_word_ = 0;
     address_ = 0;
+    address_latch_ = 0;
     command_code_ = 0;
     read_buffer_ = 0;
     scanline_ = 0;
@@ -352,6 +353,17 @@ Vdp::Target Vdp::target_of(std::uint8_t code) const noexcept {
     }
 }
 
+// Address bits 15-14 for a lone first word or a register write: the latch
+// (issue #34), or with MERCURY_NO_ADDRESS_LATCH=1 the old rule - the top of
+// the address as it stands - for an A/B.
+std::uint32_t Vdp::upper_address_bits() const noexcept {
+    static const bool no_latch = [] {
+        const char* e = std::getenv("MERCURY_NO_ADDRESS_LATCH");
+        return e != nullptr && e[0] != '0';
+    }();
+    return no_latch ? (address_ & 0xC000) : address_latch_;
+}
+
 void Vdp::write_control(std::uint16_t value) noexcept {
     finish_fill_before_access();
 
@@ -374,7 +386,7 @@ void Vdp::write_control(std::uint16_t value) noexcept {
             return e != nullptr && e[0] != '0';
         }();
         if (!keeps_command) {
-            address_ = (address_ & 0xC000) | (value & 0x3FFF);
+            address_ = upper_address_bits() | (value & 0x3FFF);
             command_code_ = static_cast<std::uint8_t>((command_code_ & 0x3C) | ((value >> 14) & 0x03));
         }
         return;
@@ -384,14 +396,16 @@ void Vdp::write_control(std::uint16_t value) noexcept {
         pending_first_word_ = value;
         first_word_written_ = true;
         // The low bits take effect immediately - software that only writes one
-        // word and then hits the data port relies on it.
-        address_ = (address_ & 0xC000) | (value & 0x3FFF);
+        // word and then hits the data port relies on it. The top two come
+        // from the latch the last second word set (address_latch_).
+        address_ = upper_address_bits() | (value & 0x3FFF);
         command_code_ = static_cast<std::uint8_t>((command_code_ & 0x3C) |
                                                   ((value >> 14) & 0x03));
         return;
     }
 
     first_word_written_ = false;
+    address_latch_ = static_cast<std::uint32_t>((value & 0x0003) << 14);
     address_ = static_cast<std::uint32_t>(((value & 0x0003) << 14) |
                                           (pending_first_word_ & 0x3FFF));
     // Bit 2 of the second word is address bit 16, which only 128K VRAM mode

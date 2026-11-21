@@ -99,8 +99,12 @@ bool Cartridge::load(const std::filesystem::path& path, std::string& error) {
     if (!mercury::core::read_rom_file(path, raw, error)) {
         return false;
     }
+    // The 68000 needs only its two reset vectors to start. Size-coding entries
+    // are far smaller than a header - "mona" (issue #34) is 344 bytes with its
+    // code starting inside the vector table - so anything that holds the
+    // vectors is tried; plausible() still has to accept them.
     const auto size = raw.size();
-    if (size < 0x200) {
+    if (size < 8) {
         error = "file is too small to be a Mega Drive ROM";
         return false;
     }
@@ -170,9 +174,14 @@ bool Cartridge::plausible() const noexcept {
     if (header_.console.find("SEGA") != std::string::npos) {
         return true;
     }
-    const auto pc = reset_vector();
+    // Only 24 address lines leave the 68000, so the top byte of the start
+    // address means nothing to the bus ($80000008 starts at $000008). And an
+    // image too small for a header can start anywhere after the two vectors;
+    // a full-size one has its header in the way below $200.
+    const auto pc = reset_vector() & 0xFFFFFFu;
     const auto sp = read_be32(rom_, 0x00);
-    const bool pc_ok = (pc & 1) == 0 && pc >= 0x200 && pc < rom_.size();
+    const std::uint32_t lowest = rom_.size() < 0x200 ? 0x08u : 0x200u;
+    const bool pc_ok = (pc & 1) == 0 && pc >= lowest && pc < rom_.size();
     // The stack lives in work RAM at FF0000-FFFFFF, or occasionally in the
     // mirror at E00000; either way the top byte is set.
     const bool sp_ok = (sp & 1) == 0 && (sp & 0xFF0000) >= 0xE00000;

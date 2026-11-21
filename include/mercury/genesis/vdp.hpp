@@ -468,7 +468,29 @@ private:
         vsram_hidden_.fill(0);
     }
 
+    // Save-state version 10 (Genesis): the address's top two bits as the last
+    // second command word left them - see address_latch_.
+    template <typename Archive>
+    void visit_address_latch(Archive& ar) {
+        ar(address_latch_);
+        if constexpr (Archive::loading()) {
+            address_latch_ &= 0xC000;
+        }
+    }
+    // An older state: the top bits of the address as it stands, which is the
+    // rule this replaced.
+    void derive_address_latch() noexcept { address_latch_ = address_ & 0xC000; }
+
   private:
+    // ADDRESS BITS 15-14 COME FROM THEIR OWN LATCH (issue #34). They are set
+    // only by a command's SECOND word; a lone first word (or a register write)
+    // takes them from here, not from the address the data port has counted up
+    // to. mona.md.bin resets its VRAM pointer with a lone $6000 before every
+    // pass of a 32KB copy; taken from the counted-up address the second pass
+    // started at $A000, wrapped round and wrote its picture over the plane's
+    // name table. Genesis Plus GX keeps the same latch (addr_latch).
+    std::uint32_t address_latch_ = 0;
+    [[nodiscard]] std::uint32_t upper_address_bits() const noexcept;
     // A fill or copy in progress, in 68000 cycles still to run (see dma_fill).
     std::uint32_t fill_busy_cycles_ = 0;
     // Bit 16 of the VRAM address (second control word, bit 2). Only 128K VRAM

@@ -325,7 +325,10 @@ private:
     //
     // Version 9 appends Realtec's board (issue #30): whether it still shows
     // its boot block, its three registers and the blocks they selected.
-    static constexpr std::uint32_t kStateVersion = 9;
+    //
+    // Version 10 appends the VDP's address latch (issue #34) - the top two
+    // address bits a lone first command word takes.
+    static constexpr std::uint32_t kStateVersion = 10;
     static constexpr std::uint8_t kMediaCd = 0x01;
     static constexpr std::uint8_t kMedia32x = 0x02;
     static constexpr std::uint8_t kMediaSvp = 0x04;
@@ -394,6 +397,11 @@ private:
             realtec_regs_ = {};
             realtec_base_ = 0;
             realtec_blocks_ = 0;
+        }
+        if (version >= 10) {
+            vdp_.visit_address_latch(ar);
+        } else if constexpr (Archive::loading()) {
+            vdp_.derive_address_latch();
         }
         if constexpr (Archive::loading()) {
             sanitize_loaded();

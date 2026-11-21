@@ -144,6 +144,17 @@
   the intro, the title, the boss select and the stages all run. Other
   protection checks in the game are already bypassed in the cartridge's
   own code.
+- **mona.md.bin loads and paints the Mona Lisa** (issue #34). The 344-byte
+  size-coding entry was refused by the loader: GenX wanted at least a full
+  512-byte header, and a start address above it. Images that small are
+  now accepted when their start-up vectors make sense. Running, it then
+  drew noise. The program points the video chip's write address back to
+  the start of its picture before each pass, setting only the lower part
+  of the address. GenX took the upper part from where the previous pass
+  had ended, so every pass after the first landed further up and wrote
+  over the screen layout. GenX now keeps that upper part from the last
+  full address, as the hardware does, and the painting builds up stroke
+  by stroke as it should.
 
 ## v1.1.4 (2026-11-15)
 

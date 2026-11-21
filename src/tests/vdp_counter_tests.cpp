@@ -101,6 +101,37 @@ int main() {
         check_value(vdp.vram()[1], 0xA0, "a write under a VRAM write command lands");
     }
 
+    // ADDRESS BITS 15-14 COME FROM A LATCH (issue #34). A lone first command
+    // word takes them from the last second word, not from where the data port
+    // has counted the address up to. mona.md.bin resets its pointer to $2000
+    // with a lone $6000 before each 32KB copy.
+    {
+        using mercury::genesis::Vdp;
+        Vdp vdp;
+        vdp.reset();
+        vdp.write_control(0x8104);  // mode 5
+        vdp.write_control(0x8F02);  // auto-increment 2
+        vdp.write_control(0x6000);  // VRAM write $2000 - second word 0: latch 0
+        vdp.write_control(0x0000);
+        for (int i = 0; i < 0x4000; ++i) {  // 32KB: the address counts up to $A000
+            vdp.write_data(0x1111);
+        }
+        vdp.write_control(0x6000);  // a lone first word
+        vdp.write_data(0xBEEF);
+        check_value((vdp.vram()[0x2000] << 8) | vdp.vram()[0x2001], 0xBEEF,
+                    "a lone first word goes back to $2000 (the latch's top bits)");
+        check_value((vdp.vram()[0xA000] << 8) | vdp.vram()[0xA001], 0x0000,
+                    "...not to $A000 (the counted-up address's top bits)");
+        // A full command sets the latch: $A000, then a lone first word lands
+        // in the same quarter.
+        vdp.write_control(0x6000);
+        vdp.write_control(0x0002);
+        vdp.write_control(0x4010);  // lone first word, address bits 13-0 = $0010
+        vdp.write_data(0xCAFE);
+        check_value((vdp.vram()[0x8010] << 8) | vdp.vram()[0x8011], 0xCAFE,
+                    "the second word's top bits stay latched for the next lone first word");
+    }
+
     // A NAME TABLE SPANS 8KB AT MOST. Trouble Shooter's intro sets plane size
     // 128x64 - more than 4096 cells - and scrolls plane A down 256 lines to
     // reach its portrait. On hardware row 32 of a 128-wide plane wraps back to

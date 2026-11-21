@@ -100,6 +100,15 @@
   two Star Trek games use the same mode and are framed the same way now.
   The Advanced Holodeck Tutorial's opening screen, for one, now shows its
   bottom lines.
+- **Pop Breaker: START works on the title screen** (issue #42). The game
+  reads the port that holds START and the console's region, and takes the
+  press only if the whole port reads zero: START held, on a Japanese
+  console. GenX was always an export console and set the port's unused
+  low bits, so the game never started. Those bits now read 0, as on the
+  console. Pop Breaker, a Japan-only cartridge, now runs on a Japanese
+  Game Gear when **Emulation → Region** is on Automatic. Choosing USA or
+  Europe there gives an export console, on which it doesn't start.
+  Choosing Japan gives a Japanese console for any game.
 
 ## v1.1.4 (2026-11-15)
 

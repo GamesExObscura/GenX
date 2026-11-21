@@ -31,6 +31,10 @@ public:
     [[nodiscard]] InputState& input_state() noexcept;
     [[nodiscard]] const InputState& input_state() const noexcept;
     void set_start_pressed(bool pressed) noexcept;
+    // Port $00 bit 6: an export console (true, 1) or a Japanese one (false,
+    // 0). Not cleared by reset - GameGear::reset puts it back.
+    void set_overseas(bool overseas) noexcept { overseas_mode_ = overseas; }
+    [[nodiscard]] bool overseas() const noexcept { return overseas_mode_; }
     void set_input_ports(std::uint8_t port0, std::uint8_t port1) noexcept;
 
     [[nodiscard]] std::string describe() const;

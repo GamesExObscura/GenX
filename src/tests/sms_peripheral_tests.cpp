@@ -401,6 +401,31 @@ int main() {
               "an unknown cartridge starts without the BIOS state");
     }
 
+    // --- Port $00: the console's region (issue #42) -------------------------
+    // Pop Breaker takes START only when the whole port reads $00: START held,
+    // a Japanese console, NTSC, and bits 0-4 clear.
+    {
+        SystemControl control;
+        control.reset();
+        check(control.overseas(), "power-on: an export console, as GenX always was");
+        check(control.peek_port(0x00) == 0xC0, "export console, START up: $C0 (bits 0-4 read 0)");
+        control.set_overseas(false);
+        check(control.peek_port(0x00) == 0x80, "Japanese console, START up: $80");
+        control.reset();
+        check(control.overseas(), "reset puts the export console back (GameGear::reset re-applies the region)");
+        std::vector<std::uint8_t> other(0x8000, 0x00);
+        check(!mercury::gamegear::needs_japanese_console(other),
+              "an unknown cartridge does not ask for a Japanese console");
+        mercury::gamegear::GameGear gear;
+        check(!gear.japanese_console(), "Automatic with no cartridge: export");
+        gear.set_region_override('J');
+        check(gear.japanese_console(), "Region Japan: a Japanese console");
+        gear.set_region_override('U');
+        check(!gear.japanese_console(), "Region USA: export");
+        gear.set_region_override('E');
+        check(!gear.japanese_console(), "Region Europe: export");
+    }
+
     // --- The pad is untouched --------------------------------------------
     {
         SystemControl control;

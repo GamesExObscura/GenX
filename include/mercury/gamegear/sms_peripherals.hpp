@@ -37,7 +37,15 @@ struct SmsCartridgeDevice {
     // the BIOS hands over - frame interrupts on - instead of setting the VDP
     // up itself before waiting for one (issue #38).
     bool needs_bios_vdp = false;
+    // Made for a JAPANESE console and refusing an export one (issue #42):
+    // port $00 bit 6 reads 0. Filled in for Game Gear cartridges too - see
+    // needs_japanese_console.
+    bool needs_japanese_console = false;
 };
+
+// Does this cartridge (Game Gear or Master System) only work on a Japanese
+// console? By CRC32, like the rest.
+[[nodiscard]] bool needs_japanese_console(const std::vector<std::uint8_t>& rom) noexcept;
 
 [[nodiscard]] std::uint32_t crc32(const std::uint8_t* data, std::size_t size) noexcept;
 

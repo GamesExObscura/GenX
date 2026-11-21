@@ -57,6 +57,7 @@ mercury::core::RomLoadResult GameGear::load_rom(const std::filesystem::path& pat
     cartridge_device_ = vdp_.display_mode() == Vdp::DisplayMode::master_system
                             ? sms_device_for_rom(result.image.bytes)
                             : SmsCartridgeDevice{};
+    cartridge_device_.needs_japanese_console = needs_japanese_console(result.image.bytes);
     reset();
     // Per-cartridge serial quirk, applied after reset because reset clears it.
     system_control_.set_tx_holding_register(wants_tx_holding_register(result.image.bytes));
@@ -113,6 +114,8 @@ bool GameGear::wants_tx_holding_register(const std::vector<std::uint8_t>& rom) n
 void GameGear::reset() noexcept {
     cartridge_.reset();
     system_control_.reset();
+    // Which console this is survives a reset (issue #42).
+    system_control_.set_overseas(!japanese_console());
     vdp_.reset();
     psg_.reset();
     bus_.reset();

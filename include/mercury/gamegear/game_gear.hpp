@@ -142,12 +142,26 @@ private:
     // console, 'U' or 'J' a 60Hz one. A Game Gear is always 60Hz. Applied at
     // the next load, or now with apply_region() followed by reset().
     void set_region_override(char region) noexcept { region_override_ = region; }
+    // A Japanese console answers port $00 bit 6 with 0 (issue #42): when the
+    // player picks Japan, and on Automatic for the cartridges that refuse an
+    // export console. USA and Europe, and Automatic for everything else, are
+    // the export console GenX always was.
+    [[nodiscard]] bool japanese_console() const noexcept {
+        if (region_override_ == 'J') {
+            return true;
+        }
+        if (region_override_ == 'U' || region_override_ == 'E') {
+            return false;
+        }
+        return cartridge_device_.needs_japanese_console;
+    }
     void apply_region() noexcept {
         const bool sms = vdp_.display_mode() == Vdp::DisplayMode::master_system;
         const bool pal = region_override_ == 'E'   ? true
                          : region_override_ == 0   ? cartridge_device_.needs_pal
                                                    : false;
         vdp_.set_pal(sms && pal);
+        system_control_.set_overseas(!japanese_console());
     }
 
     // Same contract as the Mega Drive side: a header identifies the cartridge

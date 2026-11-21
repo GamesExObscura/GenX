@@ -146,7 +146,23 @@ SmsCartridgeDevice sms_device_for_rom(const std::vector<std::uint8_t>& rom) noex
     if (crc == 0xD9096263) {
         device.needs_bios_vdp = true;
     }
+    device.needs_japanese_console = needs_japanese_console(rom);
     return device;
+}
+
+// CARTRIDGES THAT NEED A JAPANESE CONSOLE (issue #42), by CRC32.
+// Pop Breaker (Japan, Game Gear), 71DEBA5A, VERIFIED: its title screen takes
+// START only when port $00 reads exactly $00 (IN A,($00) / OR A / JP Z at
+// $07BF and $093F) - START down (bit 7 = 0), a Japanese console (bit 6 = 0),
+// NTSC (bit 5 = 0) and the unused bits 0-4 clear. On an export console bit 6
+// is 1 and START can never be seen.
+bool needs_japanese_console(const std::vector<std::uint8_t>& rom) noexcept {
+    if (rom.empty()) {
+        return false;
+    }
+    const std::size_t skip = (rom.size() % 0x4000) == 512 ? 512 : 0;
+    const auto crc = crc32(rom.data() + skip, rom.size() - skip);
+    return crc == 0x71DEBA5A;
 }
 
 }  // namespace mercury::gamegear

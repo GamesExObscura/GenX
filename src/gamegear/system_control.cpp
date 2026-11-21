@@ -1,5 +1,6 @@
 #include "mercury/gamegear/system_control.hpp"
 
+#include <cstdlib>
 #include <iomanip>
 #include <sstream>
 
@@ -131,7 +132,17 @@ std::uint8_t SystemControl::read_controller(bool port_b, std::uint8_t value,
 std::uint8_t SystemControl::peek_port(std::uint8_t port) const noexcept {
     switch (port) {
         case kStartRegionPort: {
-            std::uint8_t value = kPort00LowBitsMask;
+            // Bits 0-4 are unused and read 0 (issue #42): Pop Breaker takes
+            // START only when the whole port reads $00, and Genesis Plus GX
+            // returns them clear. They read 1 here before;
+            // MERCURY_GG_PORT00_LOW=1F puts that back, for an A/B.
+            static const std::uint8_t low_bits = [] {
+                const char* e = std::getenv("MERCURY_GG_PORT00_LOW");
+                return e != nullptr && *e != '\0'
+                           ? static_cast<std::uint8_t>(std::strtoul(e, nullptr, 16) & kPort00LowBitsMask)
+                           : std::uint8_t{0x00};
+            }();
+            std::uint8_t value = low_bits;
             if (!pal_mode_) {
                 value &= static_cast<std::uint8_t>(~0x20);
             } else {

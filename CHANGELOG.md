@@ -35,8 +35,7 @@
 
   These are built from the published documentation of the mappers and
   have not yet been tried on the actual cartridges. The Korean Galaxian
-  (issue #44) is not in the list, so it still has to be looked at with
-  the game itself.
+  (issue #44) needs no mapper; see below.
 - **Master System Sports Pad** (issue #43), the trackball. Move the mouse
   over the picture to roll the ball; the pad's directions roll it too.
   The left and right mouse buttons (or the pad's buttons 1 and 2) are its
@@ -75,6 +74,9 @@
   out as stripes. All four older modes are in now, with their sprites
   and fixed colours. The heading tape, altitude ladder, gunsight, enemy
   planes and instrument panel all show.
+- **Galaxian (Korea) is no longer a black screen** (issue #44). This Korean
+  cartridge draws everything in one of those same older modes, so the
+  change above brings up its title screen and the game plays.
 - **Wanted: Light Phaser shots land where you aim** (issue #25). Shots
   counted about nine pixels left of the sight. GenX had Wanted down as
   reading the gun's position earlier than other games, as Gangster Town

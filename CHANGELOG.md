@@ -44,8 +44,15 @@
   Master System controller → Sports Pad**. The diagnostic log (**Ctrl+L**)
   shows what is in port 1. This is built from documentation and has not yet
   been tried with the three games.
-
-### Fixed
+- **A Sega CD disc under a cartridge** (issue #28), in **Sega CD → Disc
+  under the cartridge**. With a cartridge running, pick a disc. The console
+  then starts the cartridge as usual, with the Sega CD attached underneath
+  for the cartridge to use. This is how Pier Solar plays its Enhanced
+  Soundtrack disc: it finds the Sega CD, starts it, and streams its music
+  from the disc in place of the cartridge's own. The BIOS is the one for
+  the console's region, from the same folder as for discs. Choosing the
+  item again takes the disc out. Both are a restart, as on the console.
+  Save states made this way need the same disc under the cartridge to load.
 
 - **NHL 96: no more black screen after choosing teams** (issue #29). The
   cartridge has battery RAM for its records, but its header doesn't say

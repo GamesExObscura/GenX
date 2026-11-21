@@ -52,6 +52,18 @@ public:
     [[nodiscard]] LoadResult load_cd(const std::filesystem::path& disc,
                                      const std::vector<std::uint8_t>& bios);
     [[nodiscard]] bool cd_mode() const noexcept { return cd_mode_; }
+    // A disc in a Sega CD UNDER THE CARTRIDGE that is loaded ("Mode 1", issue
+    // #28): the console boots the cartridge, and the CD unit sits at
+    // $400000-$7FFFFF and $A12000 for the cartridge to drive. Pier Solar's
+    // Enhanced Soundtrack disc is played this way. Needs a cartridge already
+    // loaded; loading another cartridge or a disc on its own takes it out.
+    [[nodiscard]] LoadResult attach_cd(const std::filesystem::path& disc,
+                                       const std::vector<std::uint8_t>& bios);
+    void detach_cd() noexcept;
+    [[nodiscard]] bool cd_attached() const noexcept { return cd_attached_; }
+    // The CD unit is running: a disc booted on its own, or one under a
+    // cartridge. What clocks the sub CPU, the drive and the CD audio.
+    [[nodiscard]] bool cd_unit_active() const noexcept { return cd_mode_ || cd_attached_; }
     // Whether a 32X sits on the console. It always does for a cartridge. For
     // a disc it is the player's choice (set_cd_32x, default yes) AND it needs
     // the real 32X BIOS, because a disc has no header to synthesise the 32X's
@@ -521,6 +533,9 @@ private:
     // access pays one boolean test for it.
     std::unique_ptr<mercury::segacd::SegaCd> segacd_;
     bool cd_mode_ = false;
+    // Mode 1 - see attach_cd. Not in save states: a state is only accepted by
+    // a machine with the same disc in (state_media/kMediaCd and the disc id).
+    bool cd_attached_ = false;
     // See set_cd_32x. Not in save states, like domestic_: they follow from the
     // BIOS files and a setting, and a state is restored onto the same ones.
     bool cd_32x_wanted_ = true;

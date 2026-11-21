@@ -2745,8 +2745,8 @@ void collect_audio_genesis(RuntimeState& state) {
     // mixed together at the output rate, stereo. Folded to mono like
     // everything else here and weighted like the FM - a CD game's music is
     // very often ONLY the disc's audio track, so it must not sit under the
-    // Mega Drive's chips.
-    if (state.genesis.cd_mode()) {
+    // Mega Drive's chips. A disc under a cartridge (Mode 1) plays the same way.
+    if (state.genesis.cd_unit_active()) {
         auto& cd = state.genesis.segacd();
         const auto& cd_samples = cd.audio();
         const std::size_t frames = cd_samples.size() / 2;
@@ -5565,6 +5565,7 @@ HMENU build_menu(RuntimeState& state) {
     AppendMenuW(disc, MF_POPUP, reinterpret_cast<UINT_PTR>(state.swap_drive_menu),
                 L"Swap to disc in d&rive");
     AppendMenuW(disc, MF_STRING, IDM_CD_BOOT, L"&Boot Sega CD");
+    AppendMenuW(disc, MF_STRING, IDM_CD_UNDER_CART, L"Disc &under the cartridge (Mode 1)...");
     AppendMenuW(disc, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(disc, MF_STRING, IDM_CD_32X, L"&32X plugged in");
     AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(disc), L"Sega C&D");
@@ -5936,6 +5937,14 @@ void sync_menu_state(const RuntimeState& state) {
     const bool disc_in = state.rom_loaded && state.machine == Machine::genesis &&
                          state.genesis.cd_mode();
     EnableMenuItem(state.menu, IDM_CD_SWAP, MF_BYCOMMAND | (disc_in ? MF_ENABLED : MF_GRAYED));
+    // A disc under the cartridge needs a Mega Drive cartridge running, and is
+    // a power cycle like plugging in the 32X - not from one end of netplay.
+    const bool cartridge_in = state.rom_loaded && state.machine == Machine::genesis &&
+                              !state.genesis.cd_mode();
+    EnableMenuItem(state.menu, IDM_CD_UNDER_CART,
+                   MF_BYCOMMAND | (cartridge_in && !state.netplay.active() ? MF_ENABLED : MF_GRAYED));
+    CheckMenuItem(state.menu, IDM_CD_UNDER_CART,
+                  MF_BYCOMMAND | (cartridge_in && state.genesis.cd_attached() ? MF_CHECKED : MF_UNCHECKED));
     // Plugging hardware in or out is a power cycle, which a netplay session
     // cannot take from one end only.
     CheckMenuItem(state.menu, IDM_CD_32X, MF_BYCOMMAND | (state.cd_32x ? MF_CHECKED : MF_UNCHECKED));
@@ -9826,6 +9835,75 @@ void boot_sega_cd(RuntimeState& state) {
     set_status(state, L"Sega CD - no disc");
 }
 
+// Sega CD > Disc under the cartridge (issue #28). A Mega Drive with both a
+// cartridge and a Sega CD boots the CARTRIDGE ("Mode 1"); the CD unit sits
+// above it for the cartridge to use. Pier Solar finds its Enhanced Soundtrack
+// disc that way and streams its music from it. Putting the disc in or taking
+// it out is a power cycle, as on the console.
+void toggle_disc_under_cartridge(RuntimeState& state) {
+    if (state.netplay.active()) {
+        return;
+    }
+    if (!state.rom_loaded || state.machine != Machine::genesis || state.genesis.cd_mode()) {
+        MessageBoxW(state.window,
+                    L"Load the Mega Drive cartridge first, then choose the disc that goes "
+                    L"in the Sega CD under it.",
+                    L"GenX", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    if (state.genesis.cd_attached()) {
+        flush_battery(state, false);
+        state.genesis.detach_cd();
+        hard_reset(state);
+        set_status(state, L"Disc taken out from under the cartridge");
+        return;
+    }
+    wchar_t path[MAX_PATH] = L"";
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = state.window;
+    dialog.lpstrFilter = L"Sega CD\0*.cue;*.iso;*.bin;*.chd\0All files\0*.*\0\0";
+    dialog.lpstrFile = path;
+    dialog.nMaxFile = MAX_PATH;
+    dialog.lpstrTitle = L"Which disc goes in the Sega CD under the cartridge?";
+    std::wstring initial;
+    if (!state.rom_path.empty()) {
+        initial = state.rom_path.parent_path().wstring();
+    }
+    if (initial.empty() || !std::filesystem::is_directory(initial)) {
+        const auto& folder = state.games_folders[kSaveCd];
+        if (!folder.empty() && std::filesystem::is_directory(folder)) {
+            initial = folder.wstring();
+        }
+    }
+    if (!initial.empty()) {
+        dialog.lpstrInitialDir = initial.c_str();
+    }
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    if (!GetOpenFileNameW(&dialog)) {
+        return;
+    }
+    // The Sega CD under a cartridge is one for the console's region - the
+    // cartridge's, not the disc's.
+    const char region = state.region_override == 'J' ? 'J' : (state.genesis.pal() ? 'E' : 'U');
+    std::vector<std::uint8_t> bios;
+    std::string error;
+    if (!mercury::segacd::load_bios_for(region, state.bios_folder_segacd, path, bios, error)) {
+        report_load_failure(state, {}, error, LoadProblem::segacd_bios);
+        if (!mercury::segacd::load_bios_for(region, state.bios_folder_segacd, path, bios, error)) {
+            return;
+        }
+    }
+    flush_battery(state, false);
+    const auto result = state.genesis.attach_cd(path, bios);
+    if (!result.loaded) {
+        MessageBoxW(state.window, widen(result.message).c_str(), L"GenX", MB_OK | MB_ICONERROR);
+        return;
+    }
+    hard_reset(state);
+    set_status(state, L"Sega CD under the cartridge - " + widen(state.genesis.segacd().disc().title()));
+}
+
 // --- rewind ----------------------------------------------------------------
 // The whole machine, snapshotted every few frames into a ring. Rewinding is
 // then loading the previous snapshot back, which walks the game backwards in
@@ -12632,6 +12710,9 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
                     return 0;
                 case IDM_CD_BOOT:
                     boot_sega_cd(*state);
+                    return 0;
+                case IDM_CD_UNDER_CART:
+                    toggle_disc_under_cartridge(*state);
                     return 0;
                 case IDM_CD_32X:
                     toggle_cd_32x(*state);

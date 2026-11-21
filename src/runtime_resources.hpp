@@ -138,6 +138,10 @@
 // nothing - Fahrenheit's first disc and Surgical Strike then play their Sega
 // CD versions instead of asking for the 32X disc.
 #define IDM_CD_32X 40503
+// A disc in the Sega CD UNDER the cartridge that is running ("Mode 1", issue
+// #28): Pier Solar plays its Enhanced Soundtrack disc this way. Ticked while
+// one is in; choosing it again takes the disc out.
+#define IDM_CD_UNDER_CART 40504
 // Swap to the disc in an optical drive, A to Z, the same way as the Open ROM
 // list above.
 #define IDM_CD_SWAP_DRIVE_FIRST 40510

@@ -360,6 +360,14 @@ target_link_libraries(realtec_tests PRIVATE mercury)
 
 add_test(NAME realtec_tests COMMAND realtec_tests)
 
+add_executable(mode1_tests
+    src/tests/mode1_tests.cpp
+)
+
+target_link_libraries(mode1_tests PRIVATE mercury)
+
+add_test(NAME mode1_tests COMMAND mode1_tests)
+
 add_executable(region_quirk_tests
     src/tests/region_quirk_tests.cpp
 )

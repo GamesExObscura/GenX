@@ -18,6 +18,7 @@
 #include <iostream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "mercury/genesis/genesis.hpp"
@@ -42,7 +43,36 @@ mercury::genesis::Genesis::LoadResult load_image(mercury::genesis::Genesis& mach
                                                  const std::filesystem::path& rom) {
     const bool bios_only = rom == "segacd";
     if (!bios_only && !is_disc_image(rom)) {
-        return machine.load_rom(rom);
+        auto loaded = machine.load_rom(rom);
+        // MERCURY_MODE1_DISC=<disc>: that disc in a Sega CD under the cartridge
+        // (Mode 1, issue #28 - Pier Solar's Enhanced Soundtrack disc). The BIOS
+        // is chosen as for a disc, by the console's region (a cartridge runs on
+        // an overseas console here) unless MERCURY_SEGACD_BIOS names one.
+        if (const char* e = std::getenv("MERCURY_MODE1_DISC"); loaded.loaded && e != nullptr && *e != '\0') {
+            std::filesystem::path configured;
+            std::vector<std::uint8_t> bios;
+            std::string error;
+            if (const char* b = std::getenv("MERCURY_SEGACD_BIOS"); b != nullptr && *b != '\0') {
+                configured = b;
+                std::error_code ignored;
+                if (std::filesystem::is_regular_file(configured, ignored)) {
+                    std::ifstream in(configured, std::ios::binary);
+                    bios.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+                }
+            }
+            const char region = machine.pal() ? 'E' : 'U';
+            if (bios.empty() && !mercury::segacd::load_bios_for(region, configured, e, bios, error)) {
+                loaded.loaded = false;
+                loaded.message = error;
+                return loaded;
+            }
+            const auto attached = machine.attach_cd(e, bios);
+            if (!attached.loaded) {
+                return attached;
+            }
+            loaded.message += "\n" + attached.message;
+        }
+        return loaded;
     }
     // Region first, so the right BIOS can be picked for it.
     char region = 0;
@@ -513,6 +543,10 @@ int run_selftest(const std::filesystem::path& scratch) {
 // The only way to tell whether the game accepts the instrument is to look at
 // the screen it draws, and this is the tool that can take that picture.
 bool g_attach_piano = false;
+// The dump mode's Sega CD audio measure: loudest sample, first audible frame.
+int g_dump_cd_peak = 0;
+int g_dump_cd_first_sound = -1;
+std::uint32_t g_dump_cd_wav_bytes = 0;
 
 int run_summary(const std::filesystem::path& rom, int frames, const std::filesystem::path& shot,
                 bool auto_input) {
@@ -1127,7 +1161,7 @@ int run_summary(const std::filesystem::path& rom, int frames, const std::filesys
         }
         // The Sega CD's PCM and CD audio, measured and drained each frame the
         // way the host drains it, so a long run does not pile it up.
-        if (machine.cd_mode()) {
+        if (machine.cd_unit_active()) {
             auto& cd = machine.segacd();
             for (const auto sample : cd.audio()) {
                 cd_audio_peak = std::max(cd_audio_peak, std::abs(static_cast<int>(sample)));
@@ -1302,7 +1336,7 @@ int run_summary(const std::filesystem::path& rom, int frames, const std::filesys
                 0x4000 + busiest_word * 2, busiest_reads,
                 // The Sega CD: the sub CPU's work, the drive traffic and the
                 // sectors read, and the level of PCM plus CD audio.
-                machine.cd_mode() ? "on" : "off",
+                machine.cd_unit_active() ? "on" : "off",
                 static_cast<unsigned long long>(machine.segacd().sub_instructions()),
                 static_cast<unsigned long long>(machine.segacd().sub_unimplemented()),
                 static_cast<unsigned long long>(machine.segacd().cdd_commands()),
@@ -1347,7 +1381,7 @@ int run_summary(const std::filesystem::path& rom, int frames, const std::filesys
         }
         std::ofstream(out / "wram.bin", std::ios::binary)
             .write(reinterpret_cast<const char*>(wram.data()), static_cast<std::streamsize>(wram.size()));
-        if (machine.cd_mode()) {
+        if (machine.cd_unit_active()) {
             const auto& prg = machine.segacd().prg_ram();
             std::ofstream(out / "prg.bin", std::ios::binary)
                 .write(reinterpret_cast<const char*>(prg.data()), static_cast<std::streamsize>(prg.size()));
@@ -1356,7 +1390,7 @@ int run_summary(const std::filesystem::path& rom, int frames, const std::filesys
                 .write(reinterpret_cast<const char*>(word.data()), static_cast<std::streamsize>(word.size()));
         }
     }
-    if (machine.cd_mode()) {
+    if (machine.cd_unit_active()) {
         std::printf("%s\n", machine.segacd().describe().c_str());
         if (const auto& counts = machine.segacd().sub_pc_counts(); !counts.empty()) {
             std::vector<std::pair<std::uint64_t, std::uint32_t>> hot;
@@ -3176,10 +3210,22 @@ int main(int argc, char** argv) {
             dump_trace_file = std::fopen(path, "wb");
         }
     }
+    // MERCURY_M68K_TRACE_FIRST=1 here too: each address only the first time it
+    // runs, with its frame, so a whole scripted run (which only this mode can
+    // drive past its menus) fits in a small file.
+    const bool dump_trace_first = [] {
+        const char* e = std::getenv("MERCURY_M68K_TRACE_FIRST");
+        return e != nullptr && *e != '0';
+    }();
+    std::unordered_set<std::uint32_t> dump_trace_seen;
     if (dump_trace_file != nullptr) {
         machine.set_m68k_trace([&](const mercury::core::M68kStepResult& step,
                                    const mercury::core::M68kRegisters& regs) {
             if (!step.executed || dump_trace_frame < dump_trace_from || dump_trace_frame > dump_trace_to) return;
+            if (dump_trace_first) {
+                if (!dump_trace_seen.insert(step.pc_before).second) return;
+                std::fprintf(dump_trace_file, "f%ld ", dump_trace_frame);
+            }
             std::fprintf(dump_trace_file,
                          "L%u+%u %06X %04X sr=%04X d0=%08X d1=%08X d2=%08X a0=%08X a1=%08X a6=%08X a7=%08X\n",
                          machine.vdp().scanline(), machine.vdp().cycles_into_line(), step.pc_before, step.opcode,
@@ -3264,6 +3310,59 @@ int main(int argc, char** argv) {
             machine.ym2612().set_write_logging(true);
         }
         const auto cycles = machine.run_frame();
+        // The Sega CD's audio, drained each frame as the host drains it, with
+        // its level and the first frame it made a sound - for a disc under a
+        // cartridge (Mode 1) as well as a booted one.
+        if (machine.cd_unit_active()) {
+            auto& cd = machine.segacd();
+            int frame_peak = 0;
+            for (const auto sample : cd.audio()) {
+                frame_peak = std::max(frame_peak, std::abs(static_cast<int>(sample)));
+            }
+            // MERCURY_CD_WAV=<file>: the CD unit's own output (PCM chip and
+            // disc audio), 44.1kHz stereo, to listen to. MERCURY_CD_WAV_FROM=N
+            // starts it at frame N.
+            static std::FILE* cd_wav = [] {
+                const char* e = std::getenv("MERCURY_CD_WAV");
+                std::FILE* f = (e != nullptr && *e != '\0') ? std::fopen(e, "wb") : nullptr;
+                if (f != nullptr) {
+                    const std::uint8_t blank[44] = {};
+                    std::fwrite(blank, 1, sizeof(blank), f);  // header written at the end
+                }
+                return f;
+            }();
+            static const long cd_wav_from = [] {
+                const char* e = std::getenv("MERCURY_CD_WAV_FROM");
+                return e == nullptr ? 0L : std::atol(e);
+            }();
+            if (cd_wav != nullptr && frame >= cd_wav_from && !cd.audio().empty()) {
+                std::fwrite(cd.audio().data(), sizeof(std::int16_t), cd.audio().size(), cd_wav);
+                g_dump_cd_wav_bytes += static_cast<std::uint32_t>(cd.audio().size() * sizeof(std::int16_t));
+            }
+            if (frame == frames - 1 && cd_wav != nullptr) {
+                const auto put32 = [](std::uint8_t* p, std::uint32_t v) {
+                    p[0] = static_cast<std::uint8_t>(v); p[1] = static_cast<std::uint8_t>(v >> 8);
+                    p[2] = static_cast<std::uint8_t>(v >> 16); p[3] = static_cast<std::uint8_t>(v >> 24);
+                };
+                std::uint8_t header[44] = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E',
+                                           'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 2, 0,
+                                           0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 16, 0,
+                                           'd', 'a', 't', 'a', 0, 0, 0, 0};
+                put32(header + 4, 36 + g_dump_cd_wav_bytes);
+                put32(header + 24, mercury::segacd::SegaCd::kAudioRate);
+                put32(header + 28, mercury::segacd::SegaCd::kAudioRate * 4);
+                put32(header + 40, g_dump_cd_wav_bytes);
+                std::fseek(cd_wav, 0, SEEK_SET);
+                std::fwrite(header, 1, sizeof(header), cd_wav);
+                std::fclose(cd_wav);
+                cd_wav = nullptr;
+            }
+            cd.clear_audio();
+            g_dump_cd_peak = std::max(g_dump_cd_peak, frame_peak);
+            if (frame_peak > 64 && g_dump_cd_first_sound < 0) {
+                g_dump_cd_first_sound = frame;
+            }
+        }
         // MERCURY_CTRL_WATCH names a control-port word; these are the addresses
         // that wrote it. A register whose value alternates was written by code
         // that chose between two values, and the branch is at one of these.
@@ -3765,6 +3864,11 @@ int main(int argc, char** argv) {
     std::printf("  z80 interrupts  : %llu\n", static_cast<unsigned long long>(machine.z80_interrupts()));
     std::printf("  ym2612 samples  : %zu (peak %d)\n", fm.size(), fm_peak);
     std::printf("  psg samples     : %zu (peak %d)\n", psg.size(), psg_peak);
+    if (machine.cd_unit_active()) {
+        std::printf("\nSega CD%s\n  %s\n  audio peak %d, first sound at frame %d\n",
+                    machine.cd_attached() ? " (under the cartridge, Mode 1)" : "",
+                    machine.segacd().describe().c_str(), g_dump_cd_peak, g_dump_cd_first_sound);
+    }
 
     // The cartridge's save memory at the end of the run, and
     // MERCURY_BATTERY_OUT=<file> to keep it - the .srm the window would write.

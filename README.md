@@ -31,7 +31,9 @@ GenX does not come with any games or BIOS files. You need your own.
 - Sega CD / Mega-CD from `.cue`/`.bin`, `.iso` or `.chd`, or straight from a
   real disc in your PC's CD/DVD drive. Disc swapping works, and you can boot
   the BIOS with no disc to reach its CD player and memory manager. Sega CD 32X
-  discs work too.
+  discs work too. A cartridge can also run with a disc in the Sega CD under
+  it (**Sega CD → Disc under the cartridge**), which is how Pier Solar plays
+  its Enhanced Soundtrack disc.
 - Game Gear, and Master System through the same core.
 - ROMs can be loaded straight from `.zip` files.
 

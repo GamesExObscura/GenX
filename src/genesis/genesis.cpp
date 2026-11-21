@@ -234,6 +234,10 @@ void Genesis::reset_internal(bool power_on) noexcept {
         // the last source word is never read. Genesis Plus GX applies the one
         // rule to both, for the same bus reason.
         vdp_.set_dma_lag_range(0x200000, 0x3FFFFF);
+    } else if (cd_attached_) {
+        svp_.attach_rom(nullptr, 0);
+        // The same Word RAM lag, where Mode 1 puts Word RAM.
+        vdp_.set_dma_lag_range(0x600000, 0x7FFFFF);
     } else {
         svp_.attach_rom(nullptr, 0);
         vdp_.set_dma_lag_range(0, 0);
@@ -241,7 +245,7 @@ void Genesis::reset_internal(bool power_on) noexcept {
     svp_.reset();
     // The CD unit restarts with the console. Power-on clears its RAM; the
     // RESET button leaves RAM and the battery RAM alone.
-    if (cd_mode_) {
+    if (cd_unit_active()) {
         segacd_->reset(power_on);
     }
     svp_cycle_debt_ = 0;
@@ -314,6 +318,7 @@ Genesis::LoadResult Genesis::load_cd(const std::filesystem::path& disc,
     // SVP and the battery code from finding a stale one.
     cartridge_ = Cartridge{};
     cd_mode_ = true;
+    cd_attached_ = false;
     t5740_board_ = false;
     realtec_board_ = false;
     // The 68000's timing comes from the disc rather than a quirk table - see
@@ -364,6 +369,49 @@ Genesis::LoadResult Genesis::load_cd(const std::filesystem::path& disc,
     result.loaded = true;
     result.message = message.str();
     return result;
+}
+
+// MODE 1 (issue #28). The console boots the cartridge as usual - its vectors,
+// its region, its quirks and its battery - and the Sega CD answers above it,
+// at $400000-$7FFFFF and $A12000. The cartridge is what starts the CD side:
+// it copies the sub CPU's program out of the BIOS (and its own after it) into
+// program RAM through the $420000 window, then releases the sub CPU. Nothing
+// of the BIOS runs on the 68000 unless the cartridge calls into it.
+Genesis::LoadResult Genesis::attach_cd(const std::filesystem::path& disc,
+                                       const std::vector<std::uint8_t>& bios) {
+    LoadResult result;
+    if (cd_mode_ || !cartridge_.loaded()) {
+        result.message = "a disc can only go under a cartridge that is already loaded";
+        return result;
+    }
+    std::string error;
+    if (!segacd_->load_bios(bios, error)) {
+        result.message = error;
+        return result;
+    }
+    if (!segacd_->insert_disc(disc, error)) {
+        result.message = error;
+        return result;
+    }
+    cd_attached_ = true;
+    reset();
+    std::ostringstream message;
+    message << "Sega CD under the cartridge (Mode 1)\n"
+            << segacd_->bios_description() << "\n"
+            << segacd_->disc().title() << "\n"
+            << segacd_->disc().describe();
+    result.loaded = true;
+    result.message = message.str();
+    return result;
+}
+
+void Genesis::detach_cd() noexcept {
+    if (!cd_attached_) {
+        return;
+    }
+    cd_attached_ = false;
+    segacd_->eject_disc();
+    reset();
 }
 
 // THE YM2612'S RESET PIN IS THE Z80'S. On a Mega Drive the chip's /IC is
@@ -434,7 +482,13 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
     }
     // A cartridge takes the CD unit out of the picture again, and with it
     // the Sega CD's console region: cartridges run on an overseas console.
+    // A disc under the previous cartridge goes too (attach_cd puts one back),
+    // and its file is let go of.
+    if (cd_attached_) {
+        segacd_->eject_disc();
+    }
     cd_mode_ = false;
+    cd_attached_ = false;
     domestic_ = false;
     // WaterMelon's T-5740 board, by product code (Pier Solar is T-574023).
     // Its EEPROM starts erased; a save file, if there is one, is loaded over
@@ -659,6 +713,10 @@ std::uint16_t Genesis::read16(std::uint32_t address) noexcept {
     if (cd_mode_ && mercury::segacd::SegaCd::main_decodes(address)) {
         return segacd_->main_read16(address);
     }
+    // Mode 1: the CD unit 4MB up, over the cartridge's top half of the map.
+    if (cd_attached_ && mercury::segacd::SegaCd::main_decodes_mode1(address)) {
+        return segacd_->main_read16(address);
+    }
     // With a 32X switched on, the bottom 256 bytes are the adapter's own
     // 68000 ROM rather than the cartridge. First test in the function because
     // it is also the reset vector fetch; it answers only for a cartridge that
@@ -818,6 +876,10 @@ void Genesis::write16(std::uint32_t address, std::uint16_t value) noexcept {
     address &= 0xFFFFFF;
     if (cd_mode_ && mercury::segacd::SegaCd::main_decodes(address)) {
         segacd_->main_write16(address, value);
+        return;
+    }
+    if (cd_attached_ && mercury::segacd::SegaCd::main_decodes_mode1(address)) {
+        segacd_->main_write16(address, value);  // see read16
         return;
     }
     // The adapter's boot page, which is mapped over the bottom of the map
@@ -1042,6 +1104,9 @@ std::uint8_t Genesis::read8(std::uint32_t address) noexcept {
     if (cd_mode_ && mercury::segacd::SegaCd::main_decodes(address)) {
         return segacd_->main_read8(address);
     }
+    if (cd_attached_ && mercury::segacd::SegaCd::main_decodes_mode1(address)) {
+        return segacd_->main_read8(address);  // see read16
+    }
     // Same 68000 boot page as the word path - see read16.
     if (std::uint16_t overlay = 0;
         thirtytwox_plugged_ && thirtytwox_->m68k_boot_overlay(address, overlay)) {
@@ -1127,6 +1192,10 @@ void Genesis::write8(std::uint32_t address, std::uint8_t value) noexcept {
     address &= 0xFFFFFF;
     if (cd_mode_ && mercury::segacd::SegaCd::main_decodes(address)) {
         segacd_->main_write8(address, value);
+        return;
+    }
+    if (cd_attached_ && mercury::segacd::SegaCd::main_decodes_mode1(address)) {
+        segacd_->main_write8(address, value);  // see read16
         return;
     }
     if (thirtytwox_plugged_ && thirtytwox_->m68k_boot_overlay_write(address, value)) {
@@ -1331,7 +1400,12 @@ std::uint8_t Genesis::read_io(std::uint32_t address) noexcept {
             // with the timing actually being run, or games refuse to start.
             // Domestic (bit 7 clear) only for a Japanese or Southeast Asian
             // Sega CD BIOS - see load_cd.
-            value = static_cast<std::uint8_t>((domestic_ ? 0x00 : 0x80) | (pal_ ? 0x40 : 0x00) | 0x20);
+            // Bit 5 is clear on hardware whenever a Mega CD is attached. Only a
+            // disc under a cartridge (Mode 1) clears it here: that is the
+            // cartridge's way of finding the unit. A booted disc keeps the old
+            // value its whole library was verified with; its BIOS does not ask.
+            value = static_cast<std::uint8_t>((domestic_ ? 0x00 : 0x80) | (pal_ ? 0x40 : 0x00) |
+                                              (cd_attached_ ? 0x00 : 0x20));
             break;
         case 0x03: value = port1_.read_data(); break;
         case 0x05: value = port2_.read_data(); break;
@@ -1596,7 +1670,7 @@ mercury::core::M68kStepResult Genesis::step() noexcept {
     // the other on its very next instruction. The two talk almost entirely by
     // polling those registers; any coarser interleave makes every handshake
     // wait out the slice.
-    if (cd_mode_) {
+    if (cd_unit_active()) {
         segacd_->advance(result.cycles, pal_ ? kM68kClockPal : kM68kClockNtsc);
     }
 
@@ -1749,7 +1823,7 @@ std::uint32_t Genesis::run_frame() noexcept {
     // Pay off whatever is left of the frame, then combine the two pictures.
     thirtytwox_catch_up();
     composite_thirtytwox();
-    if (cd_mode_) {
+    if (cd_unit_active()) {
         segacd_->end_frame();
     }
     return cycles;
@@ -1887,7 +1961,8 @@ std::uint64_t fold64(std::uint64_t hash, std::uint64_t value) noexcept {
 
 std::uint8_t Genesis::state_media() const noexcept {
     std::uint8_t media = 0;
-    if (cd_mode_) {
+    // A disc under a cartridge (Mode 1) is as much CD hardware as a booted one.
+    if (cd_unit_active()) {
         media |= kMediaCd;
     }
     // A 32X cartridge always, and anything else once it has switched the
@@ -1903,8 +1978,8 @@ std::uint8_t Genesis::state_media() const noexcept {
 
 std::uint64_t Genesis::media_id() const noexcept {
     std::uint64_t hash = 1469598103934665603ull;
-    hash = fold64(hash, cd_mode_ ? 1 : 0);
-    if (cd_mode_) {
+    hash = fold64(hash, cd_mode_ ? 1 : (cd_attached_ ? 2 : 0));
+    if (cd_unit_active()) {
         hash = fold64(hash, segacd_->disc_id());
         hash = fold64(hash, segacd_->bios_id());
     }
@@ -2000,8 +2075,8 @@ std::vector<std::uint8_t> Genesis::save_state_blob() const {
     // Separate fields rather than media_id() so a refusal can say which one
     // is different.
     std::uint8_t media = state_media();
-    std::uint64_t disc = cd_mode_ ? segacd_->disc_id() : 0;
-    std::uint64_t cd_bios = cd_mode_ ? segacd_->bios_id() : 0;
+    std::uint64_t disc = cd_unit_active() ? segacd_->disc_id() : 0;
+    std::uint64_t cd_bios = cd_unit_active() ? segacd_->bios_id() : 0;
     std::uint64_t x32_firmware = (media & kMedia32x) != 0 ? thirtytwox_->firmware_id() : 0;
     writer(media);
     writer(disc);
@@ -2096,20 +2171,21 @@ bool Genesis::load_state_blob(const std::vector<std::uint8_t>& blob, std::string
         return false;
     }
     if (version >= 5) {
-        if (((media & kMediaCd) != 0) != cd_mode_) {
-            error = cd_mode_ ? "save state is from a cartridge, not a Sega CD disc"
-                             : "save state is from a Sega CD disc, not a cartridge";
+        if (((media & kMediaCd) != 0) != cd_unit_active()) {
+            error = cd_mode_       ? "save state is from a cartridge, not a Sega CD disc"
+                    : cd_attached_ ? "save state was made without the disc under the cartridge"
+                                   : "save state was made with a Sega CD disc in";
             return false;
         }
         if (((media & kMediaSvp) != 0) != svp_.present()) {
             error = "save state belongs to a different cartridge";
             return false;
         }
-        if (cd_mode_ && disc != segacd_->disc_id()) {
+        if (cd_unit_active() && disc != segacd_->disc_id()) {
             error = "save state belongs to a different disc";
             return false;
         }
-        if (cd_mode_ && cd_bios != segacd_->bios_id()) {
+        if (cd_unit_active() && cd_bios != segacd_->bios_id()) {
             error = "save state was made with a different Sega CD BIOS";
             return false;
         }

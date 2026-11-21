@@ -89,6 +89,14 @@ class SegaCd {
     [[nodiscard]] static bool main_decodes_registers(std::uint32_t address) noexcept {
         return (address & 0xFFFF00) == 0xA12000;
     }
+    // With a cartridge in the slot ("Mode 1", issue #28) the cartridge has the
+    // bottom 4MB and the CD unit answers $400000-$7FFFFF instead - the same
+    // BIOS, program RAM window and Word RAM, 4MB up. The accessors mask the
+    // address to 22 bits, so they serve both.
+    [[nodiscard]] static bool main_decodes_mode1(std::uint32_t address) noexcept {
+        address &= 0xFFFFFF;
+        return (address >= 0x400000 && address < 0x800000) || main_decodes_registers(address);
+    }
     [[nodiscard]] std::uint16_t main_read16(std::uint32_t address) noexcept;
     [[nodiscard]] std::uint8_t main_read8(std::uint32_t address) noexcept;
     void main_write16(std::uint32_t address, std::uint16_t value) noexcept;

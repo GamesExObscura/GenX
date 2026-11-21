@@ -84,6 +84,9 @@
 - **Galaxian (Korea) is no longer a black screen** (issue #44). This Korean
   cartridge draws everything in one of those same older modes, so the
   change above brings up its title screen and the game plays.
+- **The Nyan Cat demo is no longer a black screen** (issue #40). It draws in
+  another of the older modes, the chunky-pixel Multicolor mode, and now
+  animates with its rainbow and stars.
 - **Wanted: Light Phaser shots land where you aim** (issue #25). Shots
   counted about nine pixels left of the sight. GenX had Wanted down as
   reading the gun's position earlier than other games, as Gangster Town

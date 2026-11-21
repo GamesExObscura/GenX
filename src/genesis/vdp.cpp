@@ -1273,7 +1273,8 @@ bool Vdp::advance_cycles(std::uint32_t m68k_cycles) noexcept {
             const char* e = std::getenv("MERCURY_HINT_ACTIVE_EXCL");
             return e != nullptr && e[0] != '0';
         }();
-        const std::uint32_t count_top = active_excl ? active - 1 : active;
+        // GameQuirks::hint_count_active_only is the same rule for one game.
+        const std::uint32_t count_top = (active_excl || hint_count_active_only_) ? active - 1 : active;
         if (scanline_ <= count_top || vblank_run || hint_run_in_vblank_) {
             // How many lines actually run the counter, and what reload value
             // they see. If these do not match expectations the fault is in the

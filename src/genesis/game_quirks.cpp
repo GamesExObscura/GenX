@@ -38,7 +38,7 @@ struct QuirkEntry {
 // El. Viento looked like it needed charge_ea_time - it sat on a flat 2-colour
 // screen without it - but it was only waiting for a button press, and once the
 // test harness pressed one it reached 63.9% coverage either way.
-constexpr std::array<QuirkEntry, 9> kTable{{
+constexpr std::array<QuirkEntry, 10> kTable{{
     // NBA Live 98 (USA), serial "GM T-172186-00". Its header declares no
     // battery RAM - the SRAM tag is two spaces - but the game saves rosters and
     // settings. Without a window mapped it reads its save area as open bus and
@@ -197,6 +197,26 @@ constexpr std::array<QuirkEntry, 9> kTable{{
     // (2012 key-ons in a minute of tapping, against 356 that stopped at the
     // first hints screen).
     {"GMT1412600", GameQuirks{.charge_ea_time = false}},
+
+    // Addams Family Values (Europe), serial "GM T-164046-00" (issue #36). The
+    // conversation boxes are a raster split driven by an H-interrupt on every
+    // other line (register 10 = 1): each interrupt adds 4 to a counter at
+    // $0976(A6) and jumps through a table at $188000, and the entries it
+    // reaches switch plane A to the box's own table, scroll it by -11 to the
+    // five text rows, jump the scroll to the MORE/QUIT row, and switch back.
+    //
+    // Under the default rule the frame gets a 113th interrupt at the start of
+    // vblank, which waits behind the V-interrupt and is taken at line 254 - so
+    // every split of the next frame ran one interrupt (two lines) early, and
+    // the jump to the MORE row came down on line 119, through the middle of the
+    // fifth text row ("EYES STARING FROM HIS" lost its lower half). Drawing at
+    // the end of the line also let that scroll write land on the line it was
+    // written in on some frames and the next on others - the flashing. Both
+    // switches are needed: with either alone the fifth row still loses its
+    // bottom line. With both the box is drawn whole and holds still, the MORE
+    // row keeps its bottom line, and the stray line of box colour above the
+    // top border is gone. The US dump carries the same serial and engine.
+    {"GMT16404600", GameQuirks{.hint_count_active_only = true, .render_at_hblank = true}},
 }};
 
 // EUROPEAN CARTRIDGES THAT REFUSE A 60Hz CONSOLE (issue #12). Each header lists

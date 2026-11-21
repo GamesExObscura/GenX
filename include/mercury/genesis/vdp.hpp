@@ -67,14 +67,18 @@ public:
     // See GameQuirks::hint_reload_on_write and ::hint_run_in_vblank.
     void set_hint_reload_on_write(bool on) noexcept { hint_reload_on_write_ = on; }
     void set_hint_run_in_vblank(bool on) noexcept { hint_run_in_vblank_ = on; }
+    // See GameQuirks::hint_count_active_only.
+    void set_hint_count_active_only(bool on) noexcept { hint_count_active_only_ = on; }
+    [[nodiscard]] bool hint_count_active_only() const noexcept { return hint_count_active_only_; }
     // See GameQuirks::blank_display_edges.
     void set_blank_display_edges(bool on) noexcept { blank_display_edges_ = on; }
     // See GameQuirks::ignore_midscreen_blank.
     void set_ignore_midscreen_blank(bool on) noexcept { ignore_midscreen_blank_ = on; }
     // Draw each line when its horizontal blank BEGINS rather than when the
     // line's time runs out, and latch the full-screen vertical scroll for the
-    // next line at that moment. Per game - Mortal Kombat CD only, set from the
-    // disc in Genesis::reset.
+    // next line at that moment. Per game - Mortal Kombat CD, set from the disc
+    // in Genesis::reset, and the cartridges with GameQuirks::render_at_hblank
+    // (Addams Family Values, issue #36).
     //
     // Mortal Kombat CD's video loads a 31-colour palette for every line, timed
     // off the H counter: display off, palette DMA, display on - then a
@@ -588,6 +592,7 @@ private:
     bool hint_raise_on_reload_ = false;
     bool hint_reload_on_write_ = false;
     bool hint_run_in_vblank_ = false;
+    bool hint_count_active_only_ = false;
     bool blank_display_edges_ = false;
     bool ignore_midscreen_blank_ = false;
     bool render_at_hblank_ = false;

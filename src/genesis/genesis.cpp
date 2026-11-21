@@ -174,15 +174,17 @@ void Genesis::reset_internal(bool power_on) noexcept {
     vdp_.set_hint_raise_on_reload(quirks.hint_raise_on_reload);
     vdp_.set_hint_reload_on_write(quirks.hint_reload_on_write);
     vdp_.set_hint_run_in_vblank(quirks.hint_run_in_vblank);
+    vdp_.set_hint_count_active_only(quirks.hint_count_active_only);
     vdp_.set_blank_display_edges(quirks.blank_display_edges);
     vdp_.set_ignore_midscreen_blank(quirks.ignore_midscreen_blank);
-    vdp_.set_render_at_hblank(cd_mode_ && disc_renders_at_hblank());
+    vdp_.set_render_at_hblank(cd_mode_ ? disc_renders_at_hblank() : quirks.render_at_hblank);
     if (std::getenv("MERCURY_QUIRK_LOG") != nullptr) {
-        std::printf("quirks applied: ea=%d raise_on_reload=%d reload_on_write=%d run_in_vblank=%d edges=%d sram=%d(%06X-%06X)\n",
+        std::printf("quirks applied: ea=%d raise_on_reload=%d reload_on_write=%d run_in_vblank=%d edges=%d sram=%d(%06X-%06X) count_active_only=%d render_at_hblank=%d\n",
                     quirks.charge_ea_time ? 1 : 0, quirks.hint_raise_on_reload ? 1 : 0,
                     quirks.hint_reload_on_write ? 1 : 0, quirks.hint_run_in_vblank ? 1 : 0,
                     quirks.blank_display_edges ? 1 : 0, quirks.force_sram ? 1 : 0,
-                    quirks.sram_start, quirks.sram_end);
+                    quirks.sram_start, quirks.sram_end, quirks.hint_count_active_only ? 1 : 0,
+                    quirks.render_at_hblank ? 1 : 0);
     }
     forced_sram_ = quirks.force_sram;
     forced_sram_start_ = quirks.sram_start;

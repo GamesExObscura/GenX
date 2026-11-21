@@ -148,6 +148,32 @@ int main() {
         std::filesystem::remove(path);
     }
 
+    // Addams Family Values (issue #36): its text boxes need the line counter
+    // stopped at the last active line and the hblank draw timing. Both are
+    // applied at load, and only to it.
+    {
+        const auto q = mercury::genesis::quirks_for(header("GM T-164046-00", 0x0000));
+        check(q.hint_count_active_only && q.render_at_hblank, "Addams Family Values: both raster switches listed");
+        const auto other = mercury::genesis::quirks_for(header("GM T-00000-00", 0x0000));
+        check(!other.hint_count_active_only && !other.render_at_hblank, "...and no other cartridge gets them");
+    }
+    {
+        Genesis machine;
+        const auto path = write_rom("genx_quirk_addams.md", "GM T-164046-00", "E");
+        const bool loaded = machine.load_rom(path).loaded;
+        check(loaded && machine.vdp().hint_count_active_only() && machine.vdp().hblank_timing(),
+              "load_rom: Addams Family Values runs with both switches on");
+        std::filesystem::remove(path);
+    }
+    {
+        Genesis machine;
+        const auto path = write_rom("genx_quirk_plain.md", "GM T-00000-00", "E");
+        const bool loaded = machine.load_rom(path).loaded;
+        check(loaded && !machine.vdp().hint_count_active_only() && !machine.vdp().hblank_timing(),
+              "load_rom: an unlisted cartridge keeps the default timing");
+        std::filesystem::remove(path);
+    }
+
     std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

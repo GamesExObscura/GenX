@@ -109,6 +109,16 @@
   Game Gear when **Emulation → Region** is on Automatic. Choosing USA or
   Europe there gives an export console, on which it doesn't start.
   Choosing Japan gives a Japanese console for any game.
+- **Addams Family Values: the conversation boxes are drawn whole and hold
+  still** (issue #36). The boxes are built by switching the picture partway
+  down the screen, timed by an interrupt every other line. GenX gave each
+  frame one interrupt too many at the start of the blank between frames,
+  so every switch came two lines early. The jump to the MORE line cut the
+  fifth line of text in half, and the cut wavered by a line from frame to
+  frame, which was the flashing. For this game GenX now counts those
+  interrupts as Genesis Plus GX does and takes each line's scroll where
+  the console does. The fifth line, the MORE and QUIT lines and the top of
+  the box are all complete and steady.
 
 ## v1.1.4 (2026-11-15)
 

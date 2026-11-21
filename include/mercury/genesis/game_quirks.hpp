@@ -107,6 +107,20 @@ struct GameQuirks {
     // blank exists to speed a transfer, so ignoring it mid-picture costs the
     // game nothing it can observe.
     bool ignore_midscreen_blank = false;
+
+    // Run the line counter on lines 0..223 only, not 0..224 (issue #36). The
+    // default also counts the first blanked line, which hands a frame an extra
+    // H-interrupt at the very start of vblank whenever the interval lands
+    // there - with register 10 at 1, that is every frame. Genesis Plus GX
+    // counts it this way (MERCURY_HINT_ACTIVE_EXCL=1 is the same rule for every
+    // game). Library-wide it changed 37 of 694 games in the 2026-11-21 sweep,
+    // so it is per game until each of those has been looked at.
+    bool hint_count_active_only = false;
+
+    // Draw each line at the start of its horizontal blank and take the next
+    // line's full-screen vertical scroll there: see Vdp::set_render_at_hblank.
+    // A cartridge's switch; a disc's comes from Genesis::disc_renders_at_hblank.
+    bool render_at_hblank = false;
 };
 
 // Matched on the header serial (e.g. "GM T-32063 -00"), falling back to the

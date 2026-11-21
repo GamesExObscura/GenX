@@ -1,4 +1,5 @@
-// Realtec's cartridge board (Whac-a-Critter, issue #30), pinned.
+// Unlicensed cartridge hardware, pinned: Realtec's board (Whac-a-Critter,
+// issue #30) and Rockman X3 (Taiwan)'s protection read (issue #27).
 //
 // The last 8KB of the ROM is a boot program with its own vectors and a "SEGA"
 // at its own $100. From power-on or reset the board shows only that block,
@@ -143,6 +144,34 @@ int main() {
         std::filesystem::remove(plain_path);
     }
     std::filesystem::remove(path);
+
+    // Rockman X3 (Taiwan): a 2MB image with no header checksum whose own word
+    // sum is $9D0E reads $000C at $A13000, the value its decoder wants.
+    {
+        std::vector<std::uint8_t> rx3(0x200000, 0x00);
+        put32(rx3, 0x000, 0x00FFFF00);
+        put32(rx3, 0x004, 0x00000300);
+        rx3[0x300] = 0x60;  // BRA.S *
+        rx3[0x301] = 0xFE;
+        // Word sum from $200 up: $60FE from the BRA, and this makes $9D0E.
+        const std::uint16_t rest = static_cast<std::uint16_t>(0x9D0E - 0x60FE);
+        rx3[0x1000] = static_cast<std::uint8_t>(rest >> 8);
+        rx3[0x1001] = static_cast<std::uint8_t>(rest);
+        const auto rx3_path = write_rom("genx_rx3_test.md", rx3);
+        Genesis protected_cart;
+        check(protected_cart.load_rom(rx3_path).loaded, "Rockman X3-shaped image loads");
+        check(protected_cart.read16(0xA13000) == 0x000C, "the protection chip answers $000C at $A13000");
+        check(protected_cart.read8(0xA13001) == 0x0C && protected_cart.read8(0xA13000) == 0x00,
+              "...on the low byte lane");
+        std::filesystem::remove(rx3_path);
+
+        rx3[0x1001] ^= 0x01;  // any other image: no chip
+        const auto plain_path = write_rom("genx_rx3_plain.md", rx3);
+        Genesis plain_cart;
+        (void)plain_cart.load_rom(plain_path);
+        check(plain_cart.read16(0xA13000) != 0x000C, "...and no other cartridge has one");
+        std::filesystem::remove(plain_path);
+    }
 
     std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;

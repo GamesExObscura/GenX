@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <array>
+#include <utility>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -501,6 +502,12 @@ private:
     // over to them; it then restarts the 68000 through the vectors at $000000.
     // The boot program is also what leaves the $0031 at $FF2000 that the game
     // checks for before it will run.
+    // UNLICENSED CARTRIDGES WITH A PROTECTION CHIP (issue #27): the fixed
+    // values the chip answers at a few addresses, chosen at load from the
+    // image (kProtectedCarts in genesis.cpp). Fixed values, so nothing to save.
+    // Empty for every other cartridge.
+    std::array<std::pair<std::uint32_t, std::uint16_t>, 4> protection_reads_{};
+    std::size_t protection_count_ = 0;
     bool realtec_board_ = false;
     bool realtec_boot_ = false;
     // $400000, $402000 and $404000, as last written.

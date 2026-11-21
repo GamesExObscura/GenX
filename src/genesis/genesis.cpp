@@ -28,6 +28,23 @@ constexpr std::uint32_t kHiddenSramBase = 0x200000;
 // hide ROM the game needs.
 constexpr std::uint32_t kHiddenSramEnd = 0x200001;
 
+// UNLICENSED CARTRIDGES WITH A PROTECTION CHIP (issue #27). Each answers a few
+// reads with fixed values, and the game will not run without them. Matched on
+// the image's own checksum and size - their headers carry no checksum at all.
+struct ProtectedCart {
+    std::uint16_t computed_checksum;
+    std::uint32_t size;
+    std::array<std::pair<std::uint32_t, std::uint16_t>, 4> reads;
+    std::size_t count;
+};
+constexpr std::array<ProtectedCart, 1> kProtectedCarts{{
+    // Rockman X3 (Taiwan) (Unl). At $0C8AE6 it builds $A13000 in a register,
+    // reads the word there twice and keeps the low nibble; anything but $C
+    // prints "DECODE ERROR" and jumps into RAM it never filled. With $C it
+    // decodes its program into RAM and starts.
+    {0x9D0E, 0x200000, {{{0xA13000, 0x000C}}}, 1},
+}};
+
 // The 32X's SH-2s run at 23.01MHz against the 68000's 7.67MHz, which is three
 // to one almost exactly.
 constexpr std::int64_t kSh2CyclesPer68k = 3;
@@ -321,6 +338,7 @@ Genesis::LoadResult Genesis::load_cd(const std::filesystem::path& disc,
     cd_attached_ = false;
     t5740_board_ = false;
     realtec_board_ = false;
+    protection_count_ = 0;
     // The 68000's timing comes from the disc rather than a quirk table - see
     // disc_charges_ea_time - and reset() below is what applies it.
     // THE 32X IS STILL PLUGGED IN, and a few discs are "Sega CD 32X" titles
@@ -526,6 +544,20 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
     const std::uint16_t computed =
         cartridge_.header().checksum == 0 ? cartridge_.compute_checksum() : cartridge_.header().checksum;
     cartridge_pal_ = pal_only || needs_pal_console(cartridge_.header(), computed);
+    // A protection chip's fixed answers, for the unlicensed cartridges that
+    // check for one (kProtectedCarts). Their headers carry no checksum, which
+    // is what makes `computed` the image's own sum here. MERCURY_NO_PROTECTION=1
+    // leaves the chip out, for an A/B.
+    protection_count_ = 0;
+    if (const char* e = std::getenv("MERCURY_NO_PROTECTION"); e == nullptr || e[0] == '0') {
+        for (const auto& cart : kProtectedCarts) {
+            if (cartridge_.header().checksum == 0 && computed == cart.computed_checksum &&
+                cartridge_.rom().size() == cart.size) {
+                protection_reads_ = cart.reads;
+                protection_count_ = cart.count;
+            }
+        }
+    }
     apply_cartridge_region();
     // The adapter's own firmware, if it is on disk near the cartridge. Found
     // before the reset so the processors come out of it into real code rather
@@ -730,11 +762,19 @@ std::uint16_t Genesis::read16(std::uint32_t address) noexcept {
     if (t5740_board_ && (address & 0xFFFF00) == 0xA13000) {
         return spi_eeprom_.data_out() ? 0x0001 : 0x0000;
     }
+    // A protection chip's fixed answers (kProtectedCarts) - none at all for
+    // any cartridge not on that list.
+    for (std::size_t i = 0; i < protection_count_; ++i) {
+        if ((address & 0xFFFFFE) == protection_reads_[i].first) {
+            return protection_reads_[i].second;
+        }
+    }
     // Only hardware registers are worth tallying; ROM fetches and RAM traffic
     // would bury the signal. 0x300000+ is above every normal cartridge and is
-    // where an SVP cart puts its DSP RAM, so it is tallied too.
+    // where an SVP cart puts its DSP RAM, so it is tallied too, and so is
+    // $400000-$9FFFFF, where unlicensed protection chips sit.
     if (trace_reads_ && ((address >= 0x200000 && address < 0x210000) ||
-                         (address >= 0x300000 && address <= kRomEnd) ||
+                         (address >= 0x300000 && address < 0xA00000) ||
                          (address >= 0xA00000 && address < 0xE00000))) {
         ++read_tally_[address];
     }
@@ -1117,8 +1157,14 @@ std::uint8_t Genesis::read8(std::uint32_t address) noexcept {
     if (t5740_board_ && (address & 0xFFFF00) == 0xA13000) {
         return (address & 1) != 0 && spi_eeprom_.data_out() ? 0x01 : 0x00;
     }
+    for (std::size_t i = 0; i < protection_count_; ++i) {
+        if ((address & 0xFFFFFE) == protection_reads_[i].first) {  // see the word path
+            const auto word = protection_reads_[i].second;
+            return static_cast<std::uint8_t>((address & 1) != 0 ? (word & 0xFF) : (word >> 8));
+        }
+    }
     if (trace_reads_ && ((address >= 0x200000 && address < 0x210000) ||
-                         (address >= 0xA00000 && address < 0xE00000))) {
+                         (address >= 0x400000 && address < 0xE00000))) {
         ++read_tally_[address];
     }
     if (!thirtytwox_plugged_ && thirtytwox_detection_address(address)) {

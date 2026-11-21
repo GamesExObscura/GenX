@@ -137,6 +137,13 @@
   copy. GenX now emulates the board: the logo, the intro and the game all
   run. The title screen's "PRESS ANY KEY" means the direction pad; the game
   ignores the other buttons there.
+- **Rockman X3 (Taiwan): no more "DECODE ERROR"** (issue #27). The
+  cartridge carries a protection chip. Before it unpacks itself into
+  memory, the game reads the chip, and with no answer it printed DECODE
+  ERROR and stopped. GenX now gives this cartridge the chip's answer, and
+  the intro, the title, the boss select and the stages all run. Other
+  protection checks in the game are already bypassed in the cartridge's
+  own code.
 
 ## v1.1.4 (2026-11-15)
 

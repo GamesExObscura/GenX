@@ -153,6 +153,13 @@ void Genesis::reset_internal(bool power_on) noexcept {
     for (std::uint32_t slot = 0; slot < rom_banks_.size(); ++slot) {
         rom_banks_[slot] = slot * 0x80000u;
     }
+    // Realtec's board comes out of reset showing its boot block again - the
+    // RESET button as well as power-on, since the boot program is what sets
+    // the board up and then restarts the 68000 itself.
+    realtec_boot_ = realtec_board_;
+    realtec_regs_ = {};
+    realtec_base_ = 0;
+    realtec_blocks_ = 0;
     sram_enabled_ = cartridge_.header().has_sram;
     hidden_sram_active_ = false;
     eeprom_.reset();
@@ -308,6 +315,7 @@ Genesis::LoadResult Genesis::load_cd(const std::filesystem::path& disc,
     cartridge_ = Cartridge{};
     cd_mode_ = true;
     t5740_board_ = false;
+    realtec_board_ = false;
     // The 68000's timing comes from the disc rather than a quirk table - see
     // disc_charges_ea_time - and reset() below is what applies it.
     // THE 32X IS STILL PLUGGED IN, and a few discs are "Sega CD 32X" titles
@@ -440,6 +448,12 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
     if (t5740_board_) {
         std::fill(sram_.begin(), sram_.end(), std::uint8_t{0xFF});
     }
+    // Realtec's board, from the image (is_realtec_image). MERCURY_NO_REALTEC=1
+    // maps the ROM flat instead, for an A/B.
+    realtec_board_ = is_realtec_image(cartridge_.rom());
+    if (const char* e = std::getenv("MERCURY_NO_REALTEC"); e != nullptr && e[0] != '0') {
+        realtec_board_ = false;
+    }
     // A cartridge always has the 32X under it - the adapter switches itself
     // on from the header, and stays inert for a Mega Drive game.
     thirtytwox_plugged_ = true;
@@ -489,7 +503,71 @@ bool Genesis::serial_eeprom_cart() const noexcept {
 }
 
 std::uint32_t Genesis::map_rom(std::uint32_t address) const noexcept {
+    if (realtec_board_) {
+        const auto size = static_cast<std::uint32_t>(cartridge_.rom().size());
+        if (realtec_boot_) {
+            // The last 8KB, repeated every 8KB from $000000 up.
+            return (size - 0x2000u) + (address & 0x1FFFu);
+        }
+        if (realtec_blocks_ != 0) {
+            const auto block = realtec_base_ + ((address >> 16) % realtec_blocks_);
+            return ((block << 16) | (address & 0xFFFFu)) % size;
+        }
+    }
     return rom_banks_[(address >> 19) & 0x07] | (address & 0x7FFFF);
+}
+
+// Realtec's board (issue #30): a ROM whose own header at $100 is missing but
+// whose last 8KB starts with a 68000 vector table and carries "SEGA" at its
+// own $100 - the boot program the board shows from reset. Whac-a-Critter is
+// laid out exactly so; nothing in the 694-cartridge library is.
+bool Genesis::is_realtec_image(const std::vector<std::uint8_t>& rom) noexcept {
+    if (rom.size() < 0x4000 || (rom.size() % 0x2000) != 0) {
+        return false;
+    }
+    const auto text_at = [&rom](std::size_t at) {
+        return rom[at] == 'S' && rom[at + 1] == 'E' && rom[at + 2] == 'G' && rom[at + 3] == 'A';
+    };
+    const std::size_t boot = rom.size() - 0x2000;
+    if (text_at(0x100) || !text_at(boot + 0x100)) {
+        return false;
+    }
+    const auto long_at = [&rom](std::size_t at) {
+        return (static_cast<std::uint32_t>(rom[at]) << 24) | (static_cast<std::uint32_t>(rom[at + 1]) << 16) |
+               (static_cast<std::uint32_t>(rom[at + 2]) << 8) | rom[at + 3];
+    };
+    // A stack in work RAM and a start address inside the cartridge.
+    const auto stack = long_at(boot);
+    const auto start = long_at(boot + 4);
+    return (stack & 0xFF0000u) == 0xFF0000u && start >= 0x200 && start <= kRomEnd;
+}
+
+void Genesis::realtec_write(std::uint32_t address, std::uint8_t value) noexcept {
+    switch (address & 0xFFFFFEu) {
+        case 0x402000:
+            // How many 128KB blocks to show.
+            realtec_regs_[1] = value;
+            return;
+        case 0x404000:
+            // The low bits of where they start, in 128KB blocks.
+            realtec_regs_[2] = static_cast<std::uint8_t>(value & 0x07);
+            return;
+        case 0x400000: {
+            // The high bits (1 and 2; bit 0 is set on every write), and the
+            // switch itself. A size of nothing leaves the board as it was.
+            realtec_regs_[0] = static_cast<std::uint8_t>(value & 0x06);
+            const std::uint32_t blocks = static_cast<std::uint32_t>(realtec_regs_[1]) * 2u;
+            if (blocks != 0) {
+                realtec_base_ = (static_cast<std::uint32_t>(realtec_regs_[2]) << 1) |
+                                (static_cast<std::uint32_t>(realtec_regs_[0]) << 3);
+                realtec_blocks_ = blocks;
+                realtec_boot_ = false;
+            }
+            return;
+        }
+        default:
+            return;
+    }
 }
 
 std::uint32_t Genesis::sram_offset(std::uint32_t address) const noexcept {
@@ -754,6 +832,12 @@ void Genesis::write16(std::uint32_t address, std::uint16_t value) noexcept {
     // to an even address) lands on none of its odd-numbered registers.
     if (t5740_board_ && (address & 0xFFFF00) == 0xA13000) {
         t5740_write(address, value);
+        return;
+    }
+    // Realtec's registers sit in the 64KB at $400000. The byte that matters
+    // is on the low data lines of a word write.
+    if (realtec_board_ && (address & 0xFF0000) == 0x400000) {
+        realtec_write(address, static_cast<std::uint8_t>(value));
         return;
     }
     // An unplugged 32X (a disc - see load_cd): the write goes nowhere, so the
@@ -1050,6 +1134,10 @@ void Genesis::write8(std::uint32_t address, std::uint8_t value) noexcept {
     }
     if (t5740_board_ && (address & 0xFFFF00) == 0xA13000) {
         t5740_write(address, value);
+        return;
+    }
+    if (realtec_board_ && (address & 0xFF0000) == 0x400000) {
+        realtec_write(address, value);  // see the word path
         return;
     }
     if (!thirtytwox_plugged_ && thirtytwox_detection_address(address)) {
@@ -1931,6 +2019,18 @@ void Genesis::sanitize_loaded() noexcept {
     rom_banks_[0] = 0;
     for (auto& bank : rom_banks_) {
         bank &= 0xFFu * 0x80000u;
+    }
+    // Realtec's board: what its registers can select. The base is at most
+    // 7 * 2 | 6 * 8 = 62 blocks of 64KB, and a size byte gives at most 510.
+    // The board only exists on a Realtec cartridge, whatever a file says.
+    realtec_regs_[0] &= 0x06;
+    realtec_regs_[2] &= 0x07;
+    realtec_base_ &= 0x3F;
+    if (realtec_blocks_ > 510) {
+        realtec_blocks_ = 0;
+    }
+    if (!realtec_board_) {
+        realtec_boot_ = false;
     }
     z80_bank_ &= 0x1FF;
     // Cycle debts stay within one instruction's worth between steps; a huge

@@ -119,6 +119,15 @@
   interrupts as Genesis Plus GX does and takes each line's scroll where
   the console does. The fifth line, the MORE and QUIT lines and the top of
   the box are all complete and steady.
+- **Whac-a-Critter: no more "This is illegal copy cartridge"** (issue #30).
+  The cartridge is on Realtec's board. From power-on the board shows only
+  the last 8KB of the ROM, a boot program that puts up the REALTEC logo,
+  leaves a value in memory for the game to find, and then switches the
+  board over to the game. GenX mapped the ROM straight, so the game started
+  without the boot program, didn't find that value and took itself for a
+  copy. GenX now emulates the board: the logo, the intro and the game all
+  run. The title screen's "PRESS ANY KEY" means the direction pad; the game
+  ignores the other buttons there.
 
 ## v1.1.4 (2026-11-15)
 

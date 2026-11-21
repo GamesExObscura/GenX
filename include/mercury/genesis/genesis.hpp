@@ -274,6 +274,13 @@ private:
     // Whether the cartridge is WaterMelon's T-5740 board (Pier Solar), whose
     // 64KB SPI EEPROM is kept in the battery RAM buffer.
     [[nodiscard]] bool t5740_board() const noexcept { return t5740_board_; }
+    // Whether the cartridge is on Realtec's board (Whac-a-Critter, issue #30),
+    // and whether that board is still showing its boot block. See
+    // realtec_board_.
+    [[nodiscard]] bool realtec_board() const noexcept { return realtec_board_; }
+    [[nodiscard]] bool realtec_booting() const noexcept { return realtec_boot_; }
+    // The test for that board, on the ROM image alone.
+    [[nodiscard]] static bool is_realtec_image(const std::vector<std::uint8_t>& rom) noexcept;
     // Raw bytes, no header - the same shape every other emulator's .srm has.
     [[nodiscard]] std::vector<std::uint8_t> battery_snapshot() const;
     void restore_battery(const std::vector<std::uint8_t>& bytes) noexcept;
@@ -302,7 +309,10 @@ private:
     //
     // Version 8 appends the VDP's DMA state (Vdp::visit_dma_state): a fill
     // still running, address bit 16, the write FIFO and VSRAM's unused entries.
-    static constexpr std::uint32_t kStateVersion = 8;
+    //
+    // Version 9 appends Realtec's board (issue #30): whether it still shows
+    // its boot block, its three registers and the blocks they selected.
+    static constexpr std::uint32_t kStateVersion = 9;
     static constexpr std::uint8_t kMediaCd = 0x01;
     static constexpr std::uint8_t kMedia32x = 0x02;
     static constexpr std::uint8_t kMediaSvp = 0x04;
@@ -358,6 +368,19 @@ private:
             if ((media & kMedia32x) != 0) {
                 thirtytwox_->adapter().reset_v8_state();
             }
+        }
+        if (version >= 9) {
+            ar(realtec_boot_);
+            ar(realtec_regs_);
+            ar(realtec_base_);
+            ar(realtec_blocks_);
+        } else if constexpr (Archive::loading()) {
+            // Older files predate the board; a Realtec game never got past its
+            // check in them, so the plain map is as good as anything.
+            realtec_boot_ = false;
+            realtec_regs_ = {};
+            realtec_base_ = 0;
+            realtec_blocks_ = 0;
         }
         if constexpr (Archive::loading()) {
             sanitize_loaded();
@@ -457,6 +480,23 @@ private:
     bool t5740_board_ = false;
     SpiEeprom spi_eeprom_;
     void t5740_write(std::uint32_t address, std::uint16_t value) noexcept;
+    // REALTEC'S BOARD (Whac-a-Critter, issue #30), found from the image: see
+    // is_realtec_image. The last 8KB of the ROM is a boot program with its own
+    // vectors, and from power-on or reset the board shows only that block,
+    // repeated over the whole cartridge space. The boot program writes three
+    // registers - $402000 the number of 128KB blocks to show, $404000 and
+    // $400000 where they start - and the write to $400000 switches the board
+    // over to them; it then restarts the 68000 through the vectors at $000000.
+    // The boot program is also what leaves the $0031 at $FF2000 that the game
+    // checks for before it will run.
+    bool realtec_board_ = false;
+    bool realtec_boot_ = false;
+    // $400000, $402000 and $404000, as last written.
+    std::array<std::uint8_t, 3> realtec_regs_{};
+    // What is shown after the switch: the first 64KB block and how many.
+    std::uint32_t realtec_base_ = 0;
+    std::uint32_t realtec_blocks_ = 0;
+    void realtec_write(std::uint32_t address, std::uint8_t value) noexcept;
     // The DSP on the Virtua Racing cartridge. Inert unless the loaded ROM is an
     // SVP cart, and its address windows sit above every normal cartridge, so it
     // cannot affect any other game.

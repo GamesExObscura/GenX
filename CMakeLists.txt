@@ -352,6 +352,14 @@ target_link_libraries(t5740_tests PRIVATE mercury)
 
 add_test(NAME t5740_tests COMMAND t5740_tests)
 
+add_executable(realtec_tests
+    src/tests/realtec_tests.cpp
+)
+
+target_link_libraries(realtec_tests PRIVATE mercury)
+
+add_test(NAME realtec_tests COMMAND realtec_tests)
+
 add_executable(region_quirk_tests
     src/tests/region_quirk_tests.cpp
 )

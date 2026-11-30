@@ -3535,6 +3535,17 @@ void write_diagnostic_log(RuntimeState& state) {
                "  never asking for a note, not the chips playing it wrongly.\n";
     }
 
+    // --- Sega CD -----------------------------------------------------------
+    // A booted disc, or one under the cartridge (Mode 1, issue #28): which, and
+    // what the unit has done - a sub CPU still held in reset under a cartridge
+    // means the cartridge never started it.
+    if (machine.cd_unit_active()) {
+        out << "\n-- Sega CD --------------------------------------------------\n";
+        out << "mode            : "
+            << (machine.cd_attached() ? "disc under the cartridge (Mode 1)" : "disc booted") << "\n";
+        out << machine.segacd().describe() << "\n";
+    }
+
     // --- processors --------------------------------------------------------
     out << "\n-- processors -----------------------------------------------\n";
     const auto& regs = machine.m68k().registers();

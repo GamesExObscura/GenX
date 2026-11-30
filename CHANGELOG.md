@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.1.5 (2026-11-30)
 
 ### Added
 
@@ -53,6 +53,8 @@
   the console's region, from the same folder as for discs. Choosing the
   item again takes the disc out. Both are a restart, as on the console.
   Save states made this way need the same disc under the cartridge to load.
+  The diagnostic log (**Ctrl+L**) now has a Sega CD section that says
+  which way a disc is in and what the Sega CD is doing.
 
 - **NHL 96: no more black screen after choosing teams** (issue #29). The
   cartridge has battery RAM for its records, but its header doesn't say

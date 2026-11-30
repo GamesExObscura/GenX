@@ -13,6 +13,14 @@
   three megabytes back to back, so the game couldn't find its last one.
   GenX now lays a 3 MB dump out the way the console sees it, and it plays
   exactly like the 4 MB one.
+- **World Series Baseball (Game Gear): the original release loads** (issue
+  #14). It stayed on a black screen; only Rev 1 worked. This cartridge
+  saves to a small EEPROM chip, not battery RAM. GenX gives the chip to
+  the three games that have one by reading the product code in the
+  cartridge header, but it read the revision number along with it, so
+  only Rev 1 matched. Without the chip the game hangs before the SEGA
+  logo. GenX now ignores the revision, so every release of World Series
+  Baseball, World Series Baseball '95 and The Majors gets its chip.
 
 ## v1.1.5 (2026-11-30)
 

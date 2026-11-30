@@ -130,17 +130,22 @@ bool Cartridge::detect_serial_eeprom(const mercury::core::RomImage& image) noexc
     // battery-backed SRAM. The game bit-bangs a clock and data line through
     // writes to 0x8000 and reads the response back; presenting plain RAM
     // there makes it read its own clock line and hang before booting.
-    // Matched on the Sega header product code at 0x7FFC-0x7FFE.
+    // Matched on the Sega header product code at 0x7FFC-0x7FFE. The low
+    // nibble of 0x7FFE is not part of it: that is the cartridge's revision.
+    // Reading it as the code's last digit recognised World Series Baseball
+    // Rev 1 (0x7FFE = 0x01) and left the original release without its chip,
+    // which hung it on a black screen (issue #14).
     if (image.bytes.size() < 0x8000) {
         return false;
     }
 
-    const auto product = static_cast<std::uint32_t>(image.bytes[0x7FFC]) |
-                         (static_cast<std::uint32_t>(image.bytes[0x7FFD]) << 8) |
-                         (static_cast<std::uint32_t>(image.bytes[0x7FFE]) << 16);
+    const auto product = (static_cast<std::uint32_t>(image.bytes[0x7FFC]) |
+                          (static_cast<std::uint32_t>(image.bytes[0x7FFD]) << 8) |
+                          (static_cast<std::uint32_t>(image.bytes[0x7FFE]) << 16)) &
+                         0xF0FFFFu;
 
     switch (product) {
-        case 0x012439:  // World Series Baseball
+        case 0x002439:  // World Series Baseball
         case 0x002537:  // World Series Baseball '95
         case 0x002418:  // The Majors - Pro Baseball
             return true;

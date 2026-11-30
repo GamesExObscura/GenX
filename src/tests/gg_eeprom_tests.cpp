@@ -135,6 +135,19 @@ int main() {
     Cartridge cart;
     check("World Series Baseball header is recognised", cart.load(make_rom(0x012439)) &&
                                                              cart.uses_serial_eeprom());
+    // The low nibble of 0x7FFE is the revision, not part of the product code
+    // (issue #14): the original release reads 0x00 there, Rev 1 0x01.
+    {
+        Cartridge rev0;
+        check("...and so is its original release (revision 0)",
+              rev0.load(make_rom(0x002439)) && rev0.uses_serial_eeprom());
+        Cartridge rev1_95;
+        check("...and any revision of the other two",
+              rev1_95.load(make_rom(0x012537)) && rev1_95.uses_serial_eeprom());
+        Cartridge other;
+        check("...but not another product code",
+              other.load(make_rom(0x102439)) && !other.uses_serial_eeprom());
+    }
 
     // Before $FFFC bit 3, $8000 is plain ROM (bank 2 reads 2).
     check_word("$8000 is ROM until the chip is selected", cart.read(0x8000), 0x02);

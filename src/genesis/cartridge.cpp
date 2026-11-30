@@ -82,12 +82,32 @@ void deinterleave_smd_block(const std::uint8_t* source, std::uint8_t* destinatio
 // (issue #11). Rebuilt here into the bus picture, which comes out byte for byte
 // the same as the 1.25MB dump (MD5 3d79d2fc...), the gap zero-filled as that
 // dump has it. Genesis Plus GX special-cases the same cartridge.
+//
+// Triple Play 96 (serial "GM T-172026") and Triple Play - Gold Edition
+// ("GM T-172116") are the same shape at a larger size (issue #8): 3MB of ROM
+// with the battery RAM in the middle of the bus. The 68000 sees the first 2MB
+// at $000000, the save RAM at $200000 and the last megabyte at $300000 - the
+// header's ROM range runs to $3FFFFF. The 4MB dumps store that bus picture,
+// with whatever the save RAM held when they were made in the gap ("May  2
+// 1996" on its odd bytes, repeated every 64KB). The 3MB ones store the chips
+// back to back; loaded flat, the last megabyte sits at $200000 under the save
+// RAM, $300000 is empty, and the game never gets past a black screen.
+// Rebuilt into the bus picture, the gap 0xFF as blank battery RAM reads.
 static void rebuild_split_chip_dump(std::vector<std::uint8_t>& rom, const RomHeader& header) {
     if (rom.size() == 0x80000 && header.serial.find("00004054-01") != std::string::npos &&
         header.rom_end == 0x13FFFF) {
         std::vector<std::uint8_t> bus(0x140000, 0x00);
         std::copy(rom.begin(), rom.begin() + 0x40000, bus.begin());
         std::copy(rom.begin() + 0x40000, rom.end(), bus.begin() + 0x100000);
+        rom = std::move(bus);
+        return;
+    }
+    const bool triple_play = header.serial.find("T-172026") != std::string::npos ||
+                             header.serial.find("T-172116") != std::string::npos;
+    if (rom.size() == 0x300000 && triple_play && header.rom_end == 0x3FFFFF) {
+        std::vector<std::uint8_t> bus(0x400000, 0xFF);
+        std::copy(rom.begin(), rom.begin() + 0x200000, bus.begin());
+        std::copy(rom.begin() + 0x200000, rom.end(), bus.begin() + 0x300000);
         rom = std::move(bus);
     }
 }
@@ -145,6 +165,7 @@ bool Cartridge::load(const std::filesystem::path& path, std::string& error) {
         layout_ = RomLayout::interleaved;
         parse_header();
         if (plausible()) {
+            rebuild_split_chip_dump(rom_, header_);
             return true;
         }
         rom_ = std::move(keep);

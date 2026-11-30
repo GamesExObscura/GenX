@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Triple Play Gold Edition and Triple Play 96: the 3 MB dumps load**
+  (issue #8). They stayed on a black screen. These cartridges hold 3 MB
+  of game, but the console doesn't see it in one piece: the first 2 MB
+  come first, then the battery RAM for saves, and the last megabyte comes
+  after that. The 4 MB dumps store that picture, with the save RAM's
+  contents in the gap, and always worked. The 3 MB dumps store the game's
+  three megabytes back to back, so the game couldn't find its last one.
+  GenX now lays a 3 MB dump out the way the console sees it, and it plays
+  exactly like the 4 MB one.
+
 ## v1.1.5 (2026-11-30)
 
 ### Added

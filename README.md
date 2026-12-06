@@ -218,12 +218,19 @@ These projects were used as hardware references while writing GenX:
 - PicoDrive
 - BlastEm
 - ares
+- Gearsystem
+- MAME
 - the MiSTer S32X core
 - the 240p Test Suite
 - ZEXDOC / ZEXALL
 
-GenX contains no code from any of them. Where a source comment names one of
-these projects, it marks where a hardware fact was checked.
+Where a source comment names one of these projects, it marks where a hardware
+fact was checked.
+
+The Game Gear link cable code (`src/gamegear/system_control.cpp`) follows
+Gearsystem's, by Ignacio Sanchez, which is under the GPL version 3 like GenX.
+The lists of games that need a particular region, video timing, mapper or
+controller come from Genesis Plus GX.
 
 ## License
 

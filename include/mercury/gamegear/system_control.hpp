@@ -1,5 +1,8 @@
 #pragma once
 
+// The link cable parts of SystemControl follow Gearsystem (Copyright (C) 2013
+// Ignacio Sanchez, GPL v3 or later); see system_control.cpp.
+
 #include <array>
 #include <cstdint>
 #include <string>

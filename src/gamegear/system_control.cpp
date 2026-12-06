@@ -1,3 +1,10 @@
+// The Gear-to-Gear link cable code in this file (the serial port and the
+// EXT connector's parallel lines) follows Gearsystem's GameGearIOPorts.cpp:
+//   Gearsystem - Sega Master System / Game Gear Emulator
+//   Copyright (C) 2013  Ignacio Sanchez
+//   Licensed under the GNU General Public License, version 3 or later.
+// GenX is under the same licence (see LICENSE).
+
 #include "mercury/gamegear/system_control.hpp"
 
 #include <cstdlib>

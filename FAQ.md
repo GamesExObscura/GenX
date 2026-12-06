@@ -148,13 +148,18 @@ then choose **File → Open ROM → Sega CD from drive** and pick the drive.
    Piano.
 3. Pick the device: Keyboard, XInput, DirectInput or Automatic.
    - Automatic uses whatever is plugged in: an Xbox-style pad first, then any
-     other pad, then the keyboard. The line under the picture says which. New
-     installs start player 1 on it.
+     other pad, then the keyboard. The line under the picture names the
+     controller it picked, such as Xbox controller, DualSense or Switch Pro
+     Controller. New installs start player 1 on it.
    - XInput covers Xbox-style pads, including most modern controllers.
-   - DirectInput covers older or unusual pads, and PlayStation pads with no
-     extra software. A DualShock 4 or DualSense is recognised and gets its
-     buttons laid out like an Xbox pad's: A, B and C on Square, Cross and
-     Circle, Start on Options.
+   - DirectInput covers older or unusual pads, and PlayStation and Switch
+     pads with no extra software. A DualShock 4 or DualSense is recognised
+     and gets its buttons laid out like an Xbox pad's: A, B and C on Square,
+     Cross and Circle, Start on Options. A Switch Pro Controller gets the
+     same places: A, B and C on Y, B and A, Start on Plus.
+   - A Switch Pro Controller keeps working when a program built on SDL (Steam
+     and many emulators are) has switched it into a mode Windows can't read.
+     GenX reads the pad directly then, without changing anything on it.
 4. Click a button's box and press what you want for it. Right-click a box to
    clear it.
 5. **Save as…** keeps the setup as a profile, so you can switch back to it

@@ -368,6 +368,12 @@ add_executable(pad_hotkey_tests
 
 add_test(NAME pad_hotkey_tests COMMAND pad_hotkey_tests)
 
+add_executable(switch_pro_tests
+    src/tests/switch_pro_tests.cpp
+)
+
+add_test(NAME switch_pro_tests COMMAND switch_pro_tests)
+
 add_executable(mode1_tests
     src/tests/mode1_tests.cpp
 )

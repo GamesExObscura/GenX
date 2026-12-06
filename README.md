@@ -42,7 +42,8 @@ GenX does not come with any games or BIOS files. You need your own.
 - Rewind and fast forward while a key is held.
 - Turbo (auto-fire).
 - Keyboard, XInput (Xbox-style) and DirectInput controllers. DualShock 4,
-  DualSense and DualShock 3 pads are recognised and set up for you.
+  DualSense, DualShock 3 and Switch Pro controllers are recognised and set up
+  for you, and **Configure → Input** names the controller each player is on.
 - **Automatic** controller choice: GenX uses whatever pad is plugged in, and the
   keyboard when there's none.
 - 3-button and 6-button pads, with a saved controller profile for each player.

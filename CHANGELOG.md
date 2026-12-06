@@ -15,6 +15,24 @@
   Open ROM hotkeys work before a game is loaded. Controller hotkeys only
   act while GenX is the window in front. None are set out of the box, and
   a settings file without them is read and saved exactly as before.
+- **Switch Pro Controller.** GenX recognises it, names its buttons (B, A, Y,
+  X, L, R, ZL, ZR, Minus, Plus, Home, Capture) and gives it a Mega Drive
+  layout in the same places as the Xbox and PlayStation ones, with Plus as
+  Start. It also works while a program built on SDL is running: such a
+  program switches the pad into a mode Windows can't read, and DirectInput
+  then sees a pad that never changes. GenX now reads the pad's own reports
+  in that mode, without sending the pad anything.
+- **Which controller you're on.** Configure → Input names each player's
+  controller: Switch Pro Controller, DualSense, DualShock 4, DualShock 3,
+  Xbox controller, or what any other pad calls itself.
+
+### Fixed
+
+- **Analog sticks on DirectInput pads.** GenX never set the range of a
+  DirectInput pad's axes, so a stick at rest counted as held right and down,
+  and left and up never registered.
+- **D-pad diagonals on DirectInput pads.** A hat pressed exactly on a
+  diagonal counted as neither direction.
 
 ## v1.1.6 (2026-11-30)
 

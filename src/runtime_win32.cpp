@@ -39,6 +39,7 @@ using std::max;
 #include <deque>
 #include <filesystem>
 #include <iterator>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -56,6 +57,7 @@ using std::max;
 #include "mercury/net/netplay.hpp"
 #include "mercury/segacd/bios.hpp"
 #include "platform/pad_hotkeys.hpp"
+#include "platform/switch_pro.hpp"
 #include "platform/win32_cd_drive.hpp"
 #include "runtime_resources.hpp"
 
@@ -1069,12 +1071,18 @@ PadInput read_gamepad(int slot, bool& connected) {
 // (SDF) mode presents it with the d-pad as four buttons and no hat, in the
 // PS3's own order, and that is the shape recognised here. Through a driver
 // that turns it into an Xbox pad it is simply an XInput controller.
-enum class DiModel { generic, dualshock4, dualsense, dualshock3 };
+// A Switch Pro Controller arrives as "Wireless Gamepad"; it is also read from
+// its own reports, because a program built on SDL leaves it in a mode
+// DirectInput cannot read (platform/switch_pro.hpp, SwitchProReader).
+enum class DiModel { generic, dualshock4, dualsense, dualshock3, switch_pro };
 
 DiModel detect_dinput_model(const DIDEVICEINSTANCEW& instance, IDirectInputDevice8W* device) {
     // For a HID device DirectInput's product GUID carries the USB IDs in its
     // first field: vendor in the low word, product in the high word.
     const DWORD ids = instance.guidProduct.Data1;
+    if (LOWORD(ids) == 0x057E && HIWORD(ids) == 0x2009) {  // Nintendo, Pro Controller
+        return DiModel::switch_pro;
+    }
     if (LOWORD(ids) != 0x054C) {  // Sony
         return DiModel::generic;
     }
@@ -1107,9 +1115,147 @@ const wchar_t* dinput_model_name(DiModel model) {
         case DiModel::dualshock4: return L"DualShock 4";
         case DiModel::dualsense: return L"DualSense";
         case DiModel::dualshock3: return L"DualShock 3";
+        case DiModel::switch_pro: return L"Switch Pro Controller";
         default: return nullptr;
     }
 }
+
+// DirectInput axes are reported over the range this asks for (set on each
+// device as it is opened); half scale is the centre, so "pressed" is a good
+// way off it. Without asking, DirectInput reports 0 to 65535, and a stick at
+// rest then read as held right and down while left and up never registered.
+constexpr LONG kDiAxisRange = 1000;
+constexpr LONG kDiAxisThreshold = 500;
+
+// Reads a Switch Pro Controller's full-mode reports on a thread of its own,
+// and hands the latest as a DirectInput state laid out the way DirectInput
+// itself lays the pad out in simple mode. Opened for reading only, shared,
+// and nothing is ever sent to the pad, so it runs alongside whatever put the
+// pad in full mode without disturbing it.
+class SwitchProReader {
+public:
+    ~SwitchProReader() { stop(); }
+
+    bool start(const std::wstring& path) {
+        file_ = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                            FILE_FLAG_OVERLAPPED, nullptr);
+        if (file_ == INVALID_HANDLE_VALUE) {
+            open_error_ = GetLastError();
+            return false;
+        }
+        stop_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (stop_event_ == nullptr) {
+            CloseHandle(file_);
+            file_ = INVALID_HANDLE_VALUE;
+            return false;
+        }
+        thread_ = std::thread([this] { run(); });
+        return true;
+    }
+
+    void stop() {
+        if (thread_.joinable()) {
+            SetEvent(stop_event_);
+            thread_.join();
+        }
+        if (stop_event_ != nullptr) {
+            CloseHandle(stop_event_);
+            stop_event_ = nullptr;
+        }
+        if (file_ != INVALID_HANDLE_VALUE) {
+            CloseHandle(file_);
+            file_ = INVALID_HANDLE_VALUE;
+        }
+    }
+
+    // The pad as a DirectInput state, while it is sending full-mode reports.
+    // False when it is not (simple mode, gone quiet, never opened): then
+    // DirectInput reads it as usual.
+    bool snapshot(DIJOYSTATE2& out) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (full_reports_ == 0 || std::chrono::steady_clock::now() - last_full_ > std::chrono::milliseconds(500)) {
+            return false;
+        }
+        out = state_;
+        return true;
+    }
+
+    // For the diagnostic log.
+    std::string describe() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (file_ == INVALID_HANDLE_VALUE && !thread_.joinable()) {
+            return "own reports not readable (error " + std::to_string(open_error_) + ")";
+        }
+        const bool fresh = full_reports_ != 0 &&
+                           std::chrono::steady_clock::now() - last_full_ <= std::chrono::milliseconds(500);
+        char id[8];
+        std::snprintf(id, sizeof(id), "0x%02X", last_id_);
+        return std::string(fresh ? "full mode, read by GenX" : "simple mode, read by DirectInput") + "; " +
+               std::to_string(full_reports_) + " full-mode reports, last report " + (reports_ ? id : "none");
+    }
+
+private:
+    void run() {
+        OVERLAPPED overlapped{};
+        overlapped.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (overlapped.hEvent == nullptr) {
+            return;
+        }
+        // Larger than any report the pad sends; a HID read returns one report.
+        std::vector<std::uint8_t> buffer(1024);
+        for (;;) {
+            ResetEvent(overlapped.hEvent);
+            DWORD got = 0;
+            if (!ReadFile(file_, buffer.data(), static_cast<DWORD>(buffer.size()), nullptr, &overlapped) &&
+                GetLastError() != ERROR_IO_PENDING) {
+                break;  // the pad went away; a rescan makes a new reader
+            }
+            const HANDLE waits[2] = {overlapped.hEvent, stop_event_};
+            if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) != WAIT_OBJECT_0) {
+                CancelIoEx(file_, &overlapped);
+                GetOverlappedResult(file_, &overlapped, &got, TRUE);
+                break;
+            }
+            if (!GetOverlappedResult(file_, &overlapped, &got, FALSE)) {
+                break;
+            }
+            genx::SwitchProState pad;
+            const bool full = genx::decode_switch_full_report(buffer.data(), got, centres_, pad);
+            std::lock_guard<std::mutex> lock(mutex_);
+            ++reports_;
+            last_id_ = got > 0 ? buffer[0] : 0;
+            if (!full) {
+                continue;
+            }
+            ++full_reports_;
+            last_full_ = std::chrono::steady_clock::now();
+            DIJOYSTATE2 state{};
+            state.lX = pad.left_x;
+            state.lY = pad.left_y;
+            state.lRx = pad.right_x;
+            state.lRy = pad.right_y;
+            state.rgdwPOV[0] = genx::switch_hat(pad);
+            state.rgdwPOV[1] = state.rgdwPOV[2] = state.rgdwPOV[3] = 0xFFFFFFFFu;
+            for (int button = 0; button < genx::kSwitchButtonCount; ++button) {
+                state.rgbButtons[button] = (pad.buttons & (1u << button)) != 0 ? 0x80 : 0;
+            }
+            state_ = state;
+        }
+        CloseHandle(overlapped.hEvent);
+    }
+
+    HANDLE file_ = INVALID_HANDLE_VALUE;
+    HANDLE stop_event_ = nullptr;
+    DWORD open_error_ = 0;
+    std::thread thread_;
+    std::mutex mutex_;
+    DIJOYSTATE2 state_{};
+    genx::SwitchStickCentres centres_;
+    std::chrono::steady_clock::time_point last_full_{};
+    std::uint64_t reports_ = 0;
+    std::uint64_t full_reports_ = 0;
+    int last_id_ = 0;
+};
 
 struct DirectInputDevices {
     IDirectInput8W* api = nullptr;
@@ -1121,6 +1267,8 @@ struct DirectInputDevices {
     // controller to DirectInput as well. Automatic skips these, so one pad
     // is never taken twice (dinput_is_xinput_twin).
     std::array<bool, 4> xinput_twin{};
+    // A Switch Pro Controller's own reports, read alongside DirectInput.
+    std::array<std::unique_ptr<SwitchProReader>, 4> switch_reader{};
     int count = 0;
     bool tried = false;
     // Kept so a rescan can rebuild the device list without the caller having
@@ -1212,6 +1360,16 @@ BOOL CALLBACK dinput_enum_callback(LPCDIDEVICEINSTANCEW instance, void* context)
         device->Release();
         return DIENUM_CONTINUE;
     }
+    // Every axis over -kDiAxisRange..kDiAxisRange, centre 0, which is what
+    // dinput_active assumes. Set before the device is acquired.
+    DIPROPRANGE range{};
+    range.diph.dwSize = sizeof(range);
+    range.diph.dwHeaderSize = sizeof(DIPROPHEADER);
+    range.diph.dwHow = DIPH_DEVICE;
+    range.diph.dwObj = 0;
+    range.lMin = -kDiAxisRange;
+    range.lMax = kDiAxisRange;
+    device->SetProperty(DIPROP_RANGE, &range.diph);
     // Background and non-exclusive: the pad keeps working when the window is not
     // focused, and nothing else on the system is locked out of it.
     if (FAILED(device->SetCooperativeLevel(devices.owner,
@@ -1228,6 +1386,20 @@ BOOL CALLBACK dinput_enum_callback(LPCDIDEVICEINSTANCEW instance, void* context)
     devices.device[devices.count] = device;
     devices.model[devices.count] = detect_dinput_model(*instance, device);
     devices.xinput_twin[devices.count] = dinput_is_xinput_twin(*instance);
+    devices.switch_reader[devices.count].reset();
+    if (devices.model[devices.count] == DiModel::switch_pro) {
+        DIPROPGUIDANDPATH where{};
+        where.diph.dwSize = sizeof(where);
+        where.diph.dwHeaderSize = sizeof(DIPROPHEADER);
+        where.diph.dwHow = DIPH_DEVICE;
+        where.diph.dwObj = 0;
+        auto reader = std::make_unique<SwitchProReader>();
+        if (SUCCEEDED(device->GetProperty(DIPROP_GUIDANDPATH, &where.diph))) {
+            reader->start(where.wszPath);
+        }
+        // Kept even when it could not open, so the log can say why.
+        devices.switch_reader[devices.count] = std::move(reader);
+    }
     ++devices.count;
     return DIENUM_CONTINUE;
 }
@@ -1238,6 +1410,27 @@ DiModel dinput_model(int slot) {
         return DiModel::generic;
     }
     return devices.model[static_cast<std::size_t>(slot)];
+}
+
+// What to call the pad a player is on, for the Input tab. Every XInput pad is
+// laid out like an Xbox pad, whoever made it; a DirectInput pad GenX knows by
+// model gets that name, and any other its own product name. Empty when there
+// is nothing to say.
+std::wstring pad_display_name(InputDevice device, int slot) {
+    if (device == InputDevice::xinput) {
+        return L"Xbox controller";
+    }
+    if (device != InputDevice::dinput) {
+        return {};
+    }
+    if (const wchar_t* model = dinput_model_name(dinput_model(slot)); model != nullptr) {
+        return model;
+    }
+    const auto& devices = dinput_devices();
+    if (slot >= 0 && slot < devices.count) {
+        return devices.name[static_cast<std::size_t>(slot)];
+    }
+    return {};
 }
 
 void open_dinput(HINSTANCE instance) {
@@ -1308,6 +1501,9 @@ void rescan_dinput() {
             device = nullptr;
         }
     }
+    for (auto& reader : devices.switch_reader) {
+        reader.reset();
+    }
     for (auto& name : devices.name) {
         name.clear();
     }
@@ -1320,6 +1516,9 @@ void rescan_dinput() {
 
 void close_dinput() {
     auto& devices = dinput_devices();
+    for (auto& reader : devices.switch_reader) {
+        reader.reset();
+    }
     for (auto*& device : devices.device) {
         if (device != nullptr) {
             device->Unacquire();
@@ -1343,6 +1542,12 @@ bool read_dinput(int slot, DIJOYSTATE2& out) {
     if (device == nullptr) {
         return false;
     }
+    // A Switch Pro Controller in full mode: DirectInput would only repeat a
+    // state that never changes.
+    if (auto* reader = devices.switch_reader[static_cast<std::size_t>(slot)].get();
+        reader != nullptr && reader->snapshot(out)) {
+        return true;
+    }
     // A device can be lost when another application takes it; re-acquiring is
     // the documented recovery and costs nothing when it is not needed.
     if (FAILED(device->Poll())) {
@@ -1356,11 +1561,6 @@ bool read_dinput(int slot, DIJOYSTATE2& out) {
     }
     return true;
 }
-
-// DirectInput axes are reported over the range this asks for; half scale is the
-// centre, so "pressed" is a good way off it.
-constexpr LONG kDiAxisRange = 1000;
-constexpr LONG kDiAxisThreshold = 500;
 
 LONG dinput_axis(const DIJOYSTATE2& state, int axis) {
     switch (axis) {
@@ -1393,13 +1593,15 @@ bool dinput_active(const DIJOYSTATE2& state, PadInput code) {
             return false;
         }
         // Hundredths of a degree, clockwise from north. A direction counts when
-        // the hat is within 45 degrees of it, so diagonals press both.
+        // the hat is within 45 degrees of it, so diagonals press both. The
+        // bounds are inclusive: a hat reports a diagonal as exactly 45, 135,
+        // 225 or 315, and with strict bounds a diagonal pressed neither.
         const int degrees = static_cast<int>(pov / 100);
         switch (code - kDiPovBase) {
-            case 0: return degrees > 315 || degrees < 45;
-            case 1: return degrees > 45 && degrees < 135;
-            case 2: return degrees > 135 && degrees < 225;
-            default: return degrees > 225 && degrees < 315;
+            case 0: return degrees >= 315 || degrees <= 45;
+            case 1: return degrees >= 45 && degrees <= 135;
+            case 2: return degrees >= 135 && degrees <= 225;
+            default: return degrees >= 225 && degrees <= 315;
         }
     }
     const int button = static_cast<int>(code - kDiButtonBase);
@@ -1440,6 +1642,29 @@ std::wstring dinput_input_name(PadInput code, DiModel model = DiModel::generic) 
                 if (index == 8 && model == DiModel::dualsense) {
                     return L"Create";
                 }
+                return buttons[index];
+            }
+        }
+    } else if (model == DiModel::switch_pro) {
+        // Nintendo's names, in the pad's own order (platform/switch_pro.hpp).
+        // The left stick is X/Y and the right stick Rx/Ry.
+        if (code >= kDiAxisBase) {
+            static const wchar_t* axes[kDiAxisCount * 2] = {
+                L"L-stick Left", L"L-stick Right", L"L-stick Up", L"L-stick Down", L"Z-", L"Z+",
+                L"R-stick Left", L"R-stick Right", L"R-stick Up", L"R-stick Down", L"Rz-", L"Rz+"};
+            const auto index = static_cast<std::size_t>(code - kDiAxisBase);
+            if (index < std::size(axes)) {
+                return axes[index];
+            }
+        } else if (code >= kDiPovBase) {
+            static const wchar_t* hats[4] = {L"D-pad Up", L"D-pad Right", L"D-pad Down", L"D-pad Left"};
+            return hats[(code - kDiPovBase) & 3];
+        } else {
+            static const wchar_t* buttons[] = {L"B", L"A", L"Y", L"X", L"L", L"R", L"ZL", L"ZR",
+                                               L"Minus", L"Plus", L"L-stick press", L"R-stick press",
+                                               L"Home", L"Capture"};
+            const auto index = static_cast<std::size_t>(code - kDiButtonBase);
+            if (index < std::size(buttons)) {
                 return buttons[index];
             }
         }
@@ -1603,6 +1828,23 @@ void set_model_dinput_bindings(PlayerInput& input, DiModel model) {
         bind(PadButton::z, kDiButtonBase + 11);     // R1
         bind(PadButton::start, kDiButtonBase + 3);  // Start
         bind(PadButton::mode, kDiButtonBase + 0);   // Select
+        return;
+    }
+    if (model == DiModel::switch_pro) {
+        // The same places as on the PlayStation and Xbox pads: the three
+        // main buttons across the left, bottom and right of the diamond.
+        bind(PadButton::up, kDiPovBase + 0);
+        bind(PadButton::right, kDiPovBase + 1);
+        bind(PadButton::down, kDiPovBase + 2);
+        bind(PadButton::left, kDiPovBase + 3);
+        bind(PadButton::a, kDiButtonBase + genx::kSwitchY);
+        bind(PadButton::b, kDiButtonBase + genx::kSwitchB);
+        bind(PadButton::c, kDiButtonBase + genx::kSwitchA);
+        bind(PadButton::x, kDiButtonBase + genx::kSwitchL);
+        bind(PadButton::y, kDiButtonBase + genx::kSwitchX);
+        bind(PadButton::z, kDiButtonBase + genx::kSwitchR);
+        bind(PadButton::start, kDiButtonBase + genx::kSwitchPlus);
+        bind(PadButton::mode, kDiButtonBase + genx::kSwitchMinus);
         return;
     }
     bind(PadButton::up, kDiPovBase + 0);
@@ -3655,6 +3897,9 @@ void write_diagnostic_log(RuntimeState& state) {
             out << "  slot " << slot << "         : " << narrow(devices.name[slot])
                 << (model != nullptr ? " [" + narrow(model) + " layout]" : std::string())
                 << (devices.xinput_twin[static_cast<std::size_t>(slot)] ? " [also XInput]" : "") << "\n";
+            if (auto* reader = devices.switch_reader[static_cast<std::size_t>(slot)].get(); reader != nullptr) {
+                out << "    Switch Pro   : " << reader->describe() << "\n";
+            }
         }
         for (int player = 0; player < 2; ++player) {
             const auto& input = state.players[player];
@@ -9088,14 +9333,13 @@ void draw_pad_picture(const ConfigDraft& draft, DRAWITEMSTRUCT* item) {
         status.top = layout.art.bottom - 14;
         const bool present = draft.pad_present[player];
         SetTextColor(dc, present ? theme.text : dim_text);
-        // Name a PlayStation pad when it is one, so it is plain which pad
-        // the layout and button names belong to.
-        const wchar_t* model = input.device == InputDevice::dinput
-                                   ? dinput_model_name(dinput_model(input.pad_slot))
-                                   : nullptr;
+        // Name the pad, so it is plain which one the layout and button names
+        // belong to: the model GenX knows it as (Switch Pro, DualSense...),
+        // an Xbox-style pad on XInput, or what any other pad calls itself.
+        const std::wstring model = pad_display_name(input.device, input.pad_slot);
         const std::wstring which = std::wstring(automatic_shown ? L"Automatic: " : L"") + L"Controller " +
                                    std::to_wstring(input.pad_slot + 1) +
-                                   (model != nullptr ? (std::wstring(L" (") + model + L")") : L"");
+                                   (!model.empty() ? (L" (" + model + L")") : std::wstring());
         const std::wstring text = present ? (which + L": connected") : (which + L": not found");
         DrawTextW(dc, text.c_str(), -1, &status, DT_CENTER | DT_SINGLELINE);
     } else if (automatic_shown) {

@@ -360,6 +360,14 @@ target_link_libraries(realtec_tests PRIVATE mercury)
 
 add_test(NAME realtec_tests COMMAND realtec_tests)
 
+# Controller hotkeys (issue #52). Front-end logic with no Windows in it, so it
+# needs nothing from the library.
+add_executable(pad_hotkey_tests
+    src/tests/pad_hotkey_tests.cpp
+)
+
+add_test(NAME pad_hotkey_tests COMMAND pad_hotkey_tests)
+
 add_executable(mode1_tests
     src/tests/mode1_tests.cpp
 )

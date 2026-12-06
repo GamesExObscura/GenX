@@ -243,6 +243,21 @@ Hold the hotkey for each:
 | Rewind | `,` |
 | Turbo (auto-fire) | `/` |
 
+### Can I use hotkeys from my controller?
+
+Yes. In **Configure → Hotkeys**, select an action, press **Assign** and press
+a button on player 1's controller. XInput and DirectInput controllers both
+work.
+
+- **Combos:** hold one button and press another, such as Back + RB. A combo
+  doesn't use up a button the game needs. The game still sees the button you
+  hold, but not the one you press while holding it.
+- **A single button** becomes the hotkey's: the game stops seeing it. GenX
+  tells you when that button is also one of the game's.
+- Controller hotkeys only work while GenX is the window in front, and not
+  while one of its dialogs is open.
+- **Clear** removes both the key and the controller binding.
+
 ## Netplay
 
 ### How do I play with a friend online?

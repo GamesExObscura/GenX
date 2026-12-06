@@ -161,6 +161,11 @@ some.
 | Write diagnostic log | Ctrl+L |
 | Quit GenX | Esc |
 
+**Hotkeys on a controller:** any hotkey can also be put on player 1's
+controller (XInput or DirectInput) in **Configure → Hotkeys**: select the
+action, press **Assign**, then press a button. For a combo, hold one button and
+press another. None are set out of the box.
+
 ## Known issues
 
 - **Sega CD BIOS versions:** US v2.21 is the most tested. If a disc won't

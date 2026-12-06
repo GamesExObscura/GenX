@@ -55,6 +55,7 @@ using std::max;
 #include "mercury/net/genesis_seats.hpp"
 #include "mercury/net/netplay.hpp"
 #include "mercury/segacd/bios.hpp"
+#include "platform/pad_hotkeys.hpp"
 #include "platform/win32_cd_drive.hpp"
 #include "runtime_resources.hpp"
 
@@ -395,6 +396,19 @@ bool hotkey_bound(const Hotkey& binding) { return binding.key != 0; }
 
 bool hotkey_same(const Hotkey& a, const Hotkey& b) {
     return a.key == b.key && a.ctrl == b.ctrl && a.shift == b.shift && a.alt == b.alt;
+}
+
+// A hotkey's controller binding (issue #52), read from player 1's pad. One per
+// driver model, like a player's own bindings: an XInput code means nothing to
+// DirectInput, and switching player 1 between the two must not throw either
+// set away. Unbound by default - nobody's pad changes meaning on upgrade.
+struct PadHotkey {
+    genx::PadChord xinput;
+    genx::PadChord dinput;
+};
+
+bool pad_hotkey_bound(const PadHotkey& binding) {
+    return binding.xinput.bound() || binding.dinput.bound();
 }
 
 // Held rather than tapped: these do something for as long as the key is down,
@@ -805,6 +819,21 @@ struct RuntimeState {
     // (twice a second, like pad_search_countdown).
     std::array<int, 2> auto_search_countdown{};
     std::array<Hotkey, kHkCount> hotkeys{};
+    // Controller hotkeys (issue #52). The tracker says which are down and which
+    // inputs they are keeping from the game; the previous readings are the
+    // hotkeys' own, separate from the game's, because the game's are only
+    // taken while a frame runs and the hotkeys are also read while paused.
+    std::array<PadHotkey, kHkCount> pad_hotkeys{};
+    genx::PadHotkeyTracker pad_hotkey_tracker;
+    PadInput pad_hotkey_previous = kPadInputNone;
+    DIJOYSTATE2 pad_hotkey_previous_di{};
+    // Which pad the readings above came from; a different one starts afresh.
+    InputDevice pad_hotkey_device = InputDevice::keyboard;
+    int pad_hotkey_slot = -1;
+    // The last time a frame read the pad. The idle timer takes over reading
+    // the hotkeys when frames stop - paused, no cartridge, a Gear Link half
+    // waiting for the other.
+    std::chrono::steady_clock::time_point pad_hotkey_frame_read{};
     // 0-100, applied on top of the per-machine gain.
     int volume = 100;
     bool muted = false;
@@ -1491,6 +1520,23 @@ std::wstring pad_input_name(PadInput input) {
     }
 }
 
+// A controller input by the name the Input page gives it.
+std::wstring pad_code_name(PadInput code, InputDevice model, DiModel di_model) {
+    return model == InputDevice::dinput ? dinput_input_name(code, di_model) : pad_input_name(code);
+}
+
+// A controller hotkey (issue #52) as the Hotkeys page shows it: "Back + RB".
+std::wstring pad_chord_name(const genx::PadChord& chord, InputDevice model, DiModel di_model) {
+    if (!chord.bound()) {
+        return L"(none)";
+    }
+    std::wstring text;
+    if (chord.hold != kPadInputNone) {
+        text = pad_code_name(chord.hold, model, di_model) + L" + ";
+    }
+    return text + pad_code_name(chord.press, model, di_model);
+}
+
 // A Mega Drive pad laid over an Xbox one. The three-button row A/B/C sits on
 // the bottom row of the face buttons the way it does on every other emulator,
 // so muscle memory carries over; X/Y/Z go on the shoulders and the top face
@@ -1796,6 +1842,219 @@ int find_moved_pad(const RuntimeState& state, int player) {
     return -1;
 }
 
+// Automatic (issue #6) moving a player onto whatever pad answers. The readings
+// kept for the old device mean nothing for the new one.
+bool move_automatic_player(RuntimeState& state, int player) {
+    auto& input = state.players[player];
+    if (!resolve_automatic_device(input, state.players[1 - player])) {
+        return false;
+    }
+    state.pad_connected[player] = false;
+    state.dinput_previous[player] = DIJOYSTATE2{};
+    const auto& devices = dinput_devices();
+    if (input.device == InputDevice::dinput && input.pad_slot < devices.count) {
+        state.dinput_pad_name[player] = devices.name[static_cast<std::size_t>(input.pad_slot)];
+    }
+    return true;
+}
+
+// --- controller hotkeys (issue #52) ----------------------------------------
+// Read from player 1's pad, in whichever model it is on. The deciding is in
+// platform/pad_hotkeys.hpp; this is the plumbing around it.
+
+// Defined with the keyboard hotkeys further down.
+bool run_hotkey_action(RuntimeState& state, int action);
+void release_held_hotkey(RuntimeState& state, int action);
+
+// Posted rather than acted on where the pad is read. That is the start of a
+// frame, and Open ROM's file dialog, a reset or a state load must not happen
+// in the middle of one; from the message queue they run exactly where a
+// keyboard hotkey would. Clear of WM_APP + 1 (binding capture) and + 20 (the
+// update check).
+constexpr UINT WM_APP_PAD_HOTKEY = WM_APP + 21;
+// Reads the hotkeys while no frame is reading the pad.
+constexpr UINT_PTR kPadHotkeyTimer = 40;
+
+// Only while GenX is what the user is looking at. XInput reads a pad whatever
+// window has focus, and a pause button pressed while playing something else
+// must not pause - let alone quit - GenX behind it. Not while one of GenX's
+// own dialogs is up either, which is when the window is disabled: the Hotkeys
+// page binding that very button, the file dialog an Open hotkey started, a
+// message box.
+bool pad_hotkeys_allowed(const RuntimeState& state) {
+    if (state.window == nullptr || IsWindowEnabled(state.window) == FALSE) {
+        return false;
+    }
+    const HWND front = GetForegroundWindow();
+    if (front == nullptr) {
+        return false;
+    }
+    DWORD process = 0;
+    GetWindowThreadProcessId(front, &process);
+    return process == GetCurrentProcessId();
+}
+
+bool any_pad_hotkey(const RuntimeState& state, InputDevice device) {
+    for (const auto& binding : state.pad_hotkeys) {
+        if ((device == InputDevice::dinput ? binding.dinput : binding.xinput).bound()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<genx::PadChord> pad_hotkey_chords(const RuntimeState& state, InputDevice device) {
+    std::vector<genx::PadChord> chords(kHkCount);
+    for (int action = 0; action < kHkCount; ++action) {
+        chords[static_cast<std::size_t>(action)] = device == InputDevice::dinput
+                                                       ? state.pad_hotkeys[action].dinput
+                                                       : state.pad_hotkeys[action].xinput;
+    }
+    return chords;
+}
+
+void act_on_pad_hotkeys(RuntimeState& state, const genx::PadHotkeyEvents& events) {
+    for (const int action : events.released) {
+        if (hotkey_is_held(action)) {
+            release_held_hotkey(state, action);
+        }
+    }
+    for (const int action : events.fired) {
+        if (hotkey_is_held(action)) {
+            // Fast forward and the like only raise a flag the frame reads.
+            run_hotkey_action(state, action);
+        } else if (state.window != nullptr) {
+            PostMessageW(state.window, WM_APP_PAD_HOTKEY, static_cast<WPARAM>(action), 0);
+        }
+    }
+}
+
+// Let go of every controller hotkey and forget the pad: it went away, player 1
+// left it, or the bindings changed. The next reading only sets the baseline,
+// so a button still held then does not fire until it is pressed again.
+void let_go_of_pad_hotkeys(RuntimeState& state) {
+    if (!state.pad_hotkey_tracker.owned().empty()) {
+        const std::vector<genx::PadChord> none(kHkCount);
+        const auto nothing = [](genx::PadCode) { return false; };
+        act_on_pad_hotkeys(state, state.pad_hotkey_tracker.update(none, nothing, nothing));
+    }
+    state.pad_hotkey_tracker.reset();
+    state.pad_hotkey_device = InputDevice::keyboard;
+    state.pad_hotkey_slot = -1;
+}
+
+// True when this reading is the first from this pad, which only sets the
+// baseline.
+bool start_pad_hotkey_reading(RuntimeState& state, InputDevice device, int slot) {
+    if (state.pad_hotkey_device == device && state.pad_hotkey_slot == slot) {
+        return false;
+    }
+    let_go_of_pad_hotkeys(state);
+    state.pad_hotkey_device = device;
+    state.pad_hotkey_slot = slot;
+    return true;
+}
+
+void feed_pad_hotkeys_xinput(RuntimeState& state, int slot, PadInput now) {
+    if (!any_pad_hotkey(state, InputDevice::xinput)) {
+        let_go_of_pad_hotkeys(state);
+        return;
+    }
+    if (start_pad_hotkey_reading(state, InputDevice::xinput, slot)) {
+        state.pad_hotkey_previous = now;
+        return;
+    }
+    const PadInput before = state.pad_hotkey_previous;
+    state.pad_hotkey_previous = now;
+    const bool allowed = pad_hotkeys_allowed(state);
+    // XInput codes are single bits.
+    const auto is_down = [&](genx::PadCode code) { return allowed && (now & code) != 0; };
+    const auto was_down = [&](genx::PadCode code) { return (before & code) != 0; };
+    act_on_pad_hotkeys(state, state.pad_hotkey_tracker.update(pad_hotkey_chords(state, InputDevice::xinput),
+                                                              is_down, was_down));
+}
+
+void feed_pad_hotkeys_dinput(RuntimeState& state, int slot, const DIJOYSTATE2& now) {
+    if (!any_pad_hotkey(state, InputDevice::dinput)) {
+        let_go_of_pad_hotkeys(state);
+        return;
+    }
+    if (start_pad_hotkey_reading(state, InputDevice::dinput, slot)) {
+        state.pad_hotkey_previous_di = now;
+        return;
+    }
+    const DIJOYSTATE2 before = state.pad_hotkey_previous_di;
+    state.pad_hotkey_previous_di = now;
+    const bool allowed = pad_hotkeys_allowed(state);
+    const auto is_down = [&](genx::PadCode code) { return allowed && dinput_active(now, code); };
+    const auto was_down = [&](genx::PadCode code) { return dinput_active(before, code); };
+    act_on_pad_hotkeys(state, state.pad_hotkey_tracker.update(pad_hotkey_chords(state, InputDevice::dinput),
+                                                              is_down, was_down));
+}
+
+// The XInput inputs the hotkeys have at the moment, as a mask to take out of
+// what the game is shown.
+PadInput pad_hotkey_owned_mask(const RuntimeState& state) {
+    PadInput mask = kPadInputNone;
+    for (const genx::PadCode code : state.pad_hotkey_tracker.owned()) {
+        mask |= code;
+    }
+    return mask;
+}
+
+// The hotkeys while no frame is reading the pad: paused, no cartridge, a menu
+// held open. Driven by kPadHotkeyTimer, which runs only while some hotkey has
+// a controller binding.
+void poll_pad_hotkeys_idle(RuntimeState& state) {
+    if (std::chrono::steady_clock::now() - state.pad_hotkey_frame_read < std::chrono::milliseconds(100)) {
+        return;
+    }
+    auto& input = state.players[0];
+    bool connected = false;
+    PadInput now = kPadInputNone;
+    DIJOYSTATE2 now_di{};
+    if (input.device == InputDevice::xinput) {
+        now = read_gamepad(input.pad_slot, connected);
+    } else if (input.device == InputDevice::dinput) {
+        connected = read_dinput(input.pad_slot, now_di);
+    }
+    if (!connected) {
+        let_go_of_pad_hotkeys(state);
+        // An Automatic player 1 with no pad yet - GenX just started, nothing
+        // loaded - looks for one here too, or the Open hotkeys could not be
+        // reached from the pad before a game is running. Half a second of
+        // 50ms ticks, the same rate the frames look at.
+        if (input.automatic && --state.auto_search_countdown[0] <= 0) {
+            state.auto_search_countdown[0] = 10;
+            (void)move_automatic_player(state, 0);
+        }
+        return;
+    }
+    if (input.device == InputDevice::xinput) {
+        feed_pad_hotkeys_xinput(state, input.pad_slot, now);
+    } else {
+        feed_pad_hotkeys_dinput(state, input.pad_slot, now_di);
+    }
+}
+
+// Start or stop the idle reading to match the bindings. Nothing bound, no
+// timer: the logo screen stays off the CPU for everyone who does not use this.
+void sync_pad_hotkey_timer(RuntimeState& state) {
+    if (state.window == nullptr) {
+        return;
+    }
+    bool any = false;
+    for (const auto& binding : state.pad_hotkeys) {
+        any = any || pad_hotkey_bound(binding);
+    }
+    let_go_of_pad_hotkeys(state);
+    if (any) {
+        SetTimer(state.window, kPadHotkeyTimer, 50, nullptr);
+    } else {
+        KillTimer(state.window, kPadHotkeyTimer);
+    }
+}
+
 // Read both players' pads and push any change through to the machine. Called
 // once a frame; edge-detected against the previous mask so a held button is not
 // re-sent every frame.
@@ -1810,17 +2069,16 @@ void poll_gamepads(RuntimeState& state) {
             const bool on_pad = device_is_gamepad(input.device) && state.pad_connected[player];
             if (!on_pad && --state.auto_search_countdown[player] <= 0) {
                 state.auto_search_countdown[player] = 30;
-                if (resolve_automatic_device(input, state.players[1 - player])) {
-                    state.pad_connected[player] = false;
-                    state.dinput_previous[player] = DIJOYSTATE2{};
-                    const auto& devices = dinput_devices();
-                    if (input.device == InputDevice::dinput && input.pad_slot < devices.count) {
-                        state.dinput_pad_name[player] = devices.name[static_cast<std::size_t>(input.pad_slot)];
-                    }
-                }
+                (void)move_automatic_player(state, player);
             }
         }
+        if (player == 0) {
+            state.pad_hotkey_frame_read = std::chrono::steady_clock::now();
+        }
         if (!device_is_gamepad(input.device)) {
+            if (player == 0) {
+                let_go_of_pad_hotkeys(state);
+            }
             // If the player switched away from a pad, let go of anything the
             // pad was still holding.
             if (state.pad_previous[player] != kPadInputNone) {
@@ -1862,6 +2120,23 @@ void poll_gamepads(RuntimeState& state) {
                 // layout (issue #6). Any binding set by hand stops this.
                 adopt_model_layout(input, devices.model[static_cast<std::size_t>(input.pad_slot)]);
             }
+            // Player 1's pad also drives the controller hotkeys (issue #52).
+            // What they had BEFORE this reading is kept too: the previous
+            // reading has to be judged by the same rule it was delivered by.
+            std::vector<genx::PadCode> owned_before;
+            if (player == 0) {
+                if (state.pad_hotkey_device == InputDevice::dinput) {
+                    owned_before = state.pad_hotkey_tracker.owned();
+                }
+                if (connected) {
+                    feed_pad_hotkeys_dinput(state, input.pad_slot, now);
+                } else {
+                    let_go_of_pad_hotkeys(state);
+                }
+            }
+            const auto owned_by_hotkey = [&](PadInput code, const std::vector<genx::PadCode>& owned) {
+                return player == 0 && std::find(owned.begin(), owned.end(), code) != owned.end();
+            };
             const bool was_connected = state.pad_connected[player];
             state.pad_connected[player] = connected;
             if (!connected) {
@@ -1893,8 +2168,11 @@ void poll_gamepads(RuntimeState& state) {
                 if (!kind_has_button(input.kind, button)) {
                     continue;
                 }
-                const bool is = dinput_active(now, binding);
-                const bool was = dinput_active(state.dinput_previous[player], binding);
+                // An input a controller hotkey has is not the game's.
+                const bool is = dinput_active(now, binding) &&
+                                !owned_by_hotkey(binding, state.pad_hotkey_tracker.owned());
+                const bool was = dinput_active(state.dinput_previous[player], binding) &&
+                                 !owned_by_hotkey(binding, owned_before);
                 if (was != is) {
                     apply_pad_button(state, player, button, is);
                 }
@@ -1914,6 +2192,18 @@ void poll_gamepads(RuntimeState& state) {
             }
         }
         state.pad_connected[player] = connected;
+        // Player 1's pad also drives the controller hotkeys (issue #52), and
+        // an input a hotkey has is taken out before the game sees the mask.
+        // pad_previous holds the mask as the game was shown it, so the edges
+        // below stay right as a hotkey takes an input and gives it back.
+        if (player == 0) {
+            if (connected) {
+                feed_pad_hotkeys_xinput(state, input.pad_slot, now);
+            } else {
+                let_go_of_pad_hotkeys(state);
+            }
+            now &= ~pad_hotkey_owned_mask(state);
+        }
         const PadInput before = state.pad_previous[player];
         if (now == before) {
             continue;
@@ -3415,6 +3705,19 @@ void write_diagnostic_log(RuntimeState& state) {
             }
         }
 
+        // Controller hotkeys (issue #52), read from player 1's pad.
+        for (int action = 0; action < kHkCount; ++action) {
+            const auto& binding = state.pad_hotkeys[action];
+            if (binding.xinput.bound()) {
+                out << "pad hotkey       : " << narrow(hotkey_action_name(action)) << " = XInput "
+                    << narrow(pad_chord_name(binding.xinput, InputDevice::xinput, DiModel::generic)) << "\n";
+            }
+            if (binding.dinput.bound()) {
+                out << "pad hotkey       : " << narrow(hotkey_action_name(action)) << " = DirectInput "
+                    << narrow(pad_chord_name(binding.dinput, InputDevice::dinput, DiModel::generic)) << "\n";
+            }
+        }
+
         // What actually became of the last few keys. This is the line that
         // should end a "my keyboard stopped working" report.
         out << "keys seen        : " << state.keys_seen << "\n";
@@ -4792,6 +5095,26 @@ void load_settings(RuntimeState& state) {
                 state.hotkeys[action] =
                     Hotkey{static_cast<UINT>(vk), ctrl != 0, shift != 0, alt != 0};
             }
+        } else if (key.rfind("hotpad", 0) == 0) {
+            // hotpadN=xinput hold,xinput press,dinput hold,dinput press - a
+            // hotkey's controller binding (issue #52). Its own prefix rather
+            // than "hotkeyNpad": every GenX before this reads anything that
+            // starts "hotkey" as a key chord and would take the number apart.
+            const int action = std::atoi(key.c_str() + 6);
+            unsigned long xh = 0, xp = 0, dh = 0, dp = 0;
+            if (action >= 0 && action < kHkCount &&
+                std::sscanf(value.c_str(), "%lu,%lu,%lu,%lu", &xh, &xp, &dh, &dp) == 4) {
+                auto& binding = state.pad_hotkeys[action];
+                binding.xinput = genx::PadChord{static_cast<PadInput>(xh), static_cast<PadInput>(xp)};
+                binding.dinput = genx::PadChord{static_cast<PadInput>(dh), static_cast<PadInput>(dp)};
+                // A hold with nothing to press is no binding at all.
+                if (!binding.xinput.bound()) {
+                    binding.xinput = {};
+                }
+                if (!binding.dinput.bound()) {
+                    binding.dinput = {};
+                }
+            }
         }
     }
     // Open ROM used to be one action on Ctrl+O and is now one per system, so an
@@ -4927,6 +5250,16 @@ void save_settings(const RuntimeState& state) {
         const auto& binding = state.hotkeys[action];
         out << "hotkey" << action << "=" << binding.key << "," << (binding.ctrl ? 1 : 0) << ","
             << (binding.shift ? 1 : 0) << "," << (binding.alt ? 1 : 0) << "\n";
+    }
+    // Only the bound ones: a file from someone who never uses this stays as
+    // it was.
+    for (int action = 0; action < kHkCount; ++action) {
+        const auto& binding = state.pad_hotkeys[action];
+        if (!pad_hotkey_bound(binding)) {
+            continue;
+        }
+        out << "hotpad" << action << "=" << binding.xinput.hold << "," << binding.xinput.press << ","
+            << binding.dinput.hold << "," << binding.dinput.press << "\n";
     }
 }
 
@@ -6904,6 +7237,17 @@ struct ConfigDraft {
     // so Cancel throws it away with them.
     std::array<std::wstring, 2> profile_names{};
     std::array<Hotkey, kHkCount> hotkeys{};
+    // Controller hotkeys (issue #52), and binding one from player 1's pad on
+    // the Hotkeys page: polled on a timer like the Input page's pad capture,
+    // against the reading before, so a button held when Assign was clicked
+    // does not bind itself.
+    std::array<PadHotkey, kHkCount> pad_hotkeys{};
+    bool hk_pad_capture = false;
+    InputDevice hk_pad_device = InputDevice::keyboard;
+    int hk_pad_slot = 0;
+    PadInput hk_pad_previous = kPadInputNone;
+    DIJOYSTATE2 hk_pad_previous_di{};
+    genx::PadChordCapture hk_pad_chord;
     HWND pages[kConfigPageCount]{};
     int current_page = 0;
     // Which binding box the pointer is over, and which one is waiting for a
@@ -7477,6 +7821,25 @@ void set_list_subitem(HWND list, int row, int column, const wchar_t* text) {
                  reinterpret_cast<LPARAM>(&item));
 }
 
+// The Controller column: the binding for the model player 1 is on, as set on
+// the Input page of this same dialog.
+std::wstring pad_hotkey_column_text(const ConfigDraft& draft, int action) {
+    const auto& binding = draft.pad_hotkeys[action];
+    const auto& player = draft.players[0];
+    if (player.device == InputDevice::dinput) {
+        return pad_chord_name(binding.dinput, InputDevice::dinput, dinput_model(player.pad_slot));
+    }
+    if (player.device == InputDevice::xinput) {
+        return pad_chord_name(binding.xinput, InputDevice::xinput, DiModel::generic);
+    }
+    // Player 1 on the keyboard today: show whatever is bound rather than hide
+    // it, since it comes back the moment a pad is chosen again.
+    if (binding.xinput.bound()) {
+        return pad_chord_name(binding.xinput, InputDevice::xinput, DiModel::generic);
+    }
+    return pad_chord_name(binding.dinput, InputDevice::dinput, DiModel::generic);
+}
+
 void fill_hotkey_list(HWND page, const ConfigDraft& draft) {
     HWND list = GetDlgItem(page, IDC_HK_LIST);
     SendMessageW(list, LVM_DELETEALLITEMS, 0, 0);
@@ -7489,17 +7852,52 @@ void fill_hotkey_list(HWND page, const ConfigDraft& draft) {
         item.lParam = action;
         SendMessageW(list, LVM_INSERTITEMW, 0, reinterpret_cast<LPARAM>(&item));
         set_list_subitem(list, action, 1, hotkey_display_name(draft.hotkeys[action]).c_str());
+        set_list_subitem(list, action, 2, pad_hotkey_column_text(draft, action).c_str());
     }
 }
 
 void update_hotkey_row(HWND page, const ConfigDraft& draft, int action) {
-    set_list_subitem(GetDlgItem(page, IDC_HK_LIST), action, 1,
-                     hotkey_display_name(draft.hotkeys[action]).c_str());
+    HWND list = GetDlgItem(page, IDC_HK_LIST);
+    set_list_subitem(list, action, 1, hotkey_display_name(draft.hotkeys[action]).c_str());
+    set_list_subitem(list, action, 2, pad_hotkey_column_text(draft, action).c_str());
 }
 
 int selected_hotkey(HWND page) {
     return static_cast<int>(SendMessageW(GetDlgItem(page, IDC_HK_LIST), LVM_GETNEXTITEM,
                                          static_cast<WPARAM>(-1), LVNI_SELECTED));
+}
+
+constexpr UINT_PTR kHotkeyPadTimer = 5;
+
+void stop_hotkey_pad_capture(HWND page, ConfigDraft& draft) {
+    KillTimer(page, kHotkeyPadTimer);
+    draft.hk_pad_capture = false;
+    draft.hk_pad_chord.reset();
+}
+
+// Listen to player 1's pad as well as the keyboard (issue #52). Only when
+// player 1 is on a pad that answers; otherwise the capture is the keyboard's
+// alone, as before.
+void start_hotkey_pad_capture(HWND page, ConfigDraft& draft, int action) {
+    stop_hotkey_pad_capture(page, draft);
+    const auto& player = draft.players[0];
+    if (!device_is_gamepad(player.device)) {
+        return;
+    }
+    draft.hk_pad_device = player.device;
+    draft.hk_pad_slot = player.pad_slot;
+    if (player.device == InputDevice::xinput) {
+        bool connected = false;
+        draft.hk_pad_previous = read_gamepad(player.pad_slot, connected);
+        if (!connected) {
+            return;
+        }
+    } else if (!read_dinput(player.pad_slot, draft.hk_pad_previous_di)) {
+        return;
+    }
+    draft.hk_pad_capture = true;
+    set_list_subitem(GetDlgItem(page, IDC_HK_LIST), action, 2, L"or a button...");
+    SetTimer(page, kHotkeyPadTimer, 16, nullptr);
 }
 
 void start_hotkey_capture(HWND page) {
@@ -7511,6 +7909,108 @@ void start_hotkey_capture(HWND page) {
     set_list_subitem(list, action, 1, L"press a key...");
     SetFocus(list);
     begin_capture(page);
+    if (auto* draft = reinterpret_cast<ConfigDraft*>(GetWindowLongPtrW(page, GWLP_USERDATA));
+        draft != nullptr && capturing()) {
+        start_hotkey_pad_capture(page, *draft, action);
+    }
+}
+
+// Bind a chord from the pad to an action, with the same one-chord-one-action
+// rule as the keys, and say what it means for the game's own buttons.
+void assign_pad_hotkey(HWND page, ConfigDraft& draft, int action, const genx::PadChord& chord) {
+    const bool di = draft.hk_pad_device == InputDevice::dinput;
+    const DiModel di_model = di ? dinput_model(draft.hk_pad_slot) : DiModel::generic;
+    const auto name = [&](PadInput code) { return pad_code_name(code, draft.hk_pad_device, di_model); };
+    const auto chord_name = pad_chord_name(chord, draft.hk_pad_device, di_model);
+    std::wstring notes;
+    for (int other = 0; other < kHkCount; ++other) {
+        auto& theirs = di ? draft.pad_hotkeys[other].dinput : draft.pad_hotkeys[other].xinput;
+        if (other != action && theirs.bound() && theirs == chord) {
+            notes += chord_name + L" was " + hotkey_action_name(other) + L". It is now " +
+                     hotkey_action_name(action) + L".\n\n";
+            theirs = genx::PadChord{};
+            update_hotkey_row(page, draft, other);
+        }
+    }
+    // A single button that is also one of the game's is the hotkey's from now
+    // on - the game stops seeing it. A combo's hold button still reaches the
+    // game, which is worth knowing when it is Start.
+    const auto& player = draft.players[0];
+    const auto& game = di ? player.dpad : player.pad;
+    for (int index = 0; index < kPadButtonCount; ++index) {
+        const auto button = static_cast<PadButton>(index);
+        if (game[index] == kPadInputNone || !kind_has_button(player.kind, button)) {
+            continue;
+        }
+        if (chord.hold == kPadInputNone && game[index] == chord.press) {
+            notes += name(chord.press) + L" is also " + pad_button_name(button) +
+                     L" on player 1's controller. As a hotkey it will no longer reach the game.\n\n";
+        } else if (chord.hold != kPadInputNone && game[index] == chord.hold) {
+            notes += name(chord.hold) + L" is also " + pad_button_name(button) +
+                     L" on player 1's controller, so the game will see it whenever you hold it for "
+                     L"this combo.\n\n";
+        }
+    }
+    (di ? draft.pad_hotkeys[action].dinput : draft.pad_hotkeys[action].xinput) = chord;
+    update_hotkey_row(page, draft, action);
+    if (!notes.empty()) {
+        while (!notes.empty() && notes.back() == L'\n') {
+            notes.pop_back();
+        }
+        MessageBoxW(page, notes.c_str(), L"GenX", MB_OK | MB_ICONINFORMATION);
+    }
+}
+
+// One tick of a pad capture on the Hotkeys page.
+void step_hotkey_pad_capture(HWND page, ConfigDraft& draft) {
+    const int action = selected_hotkey(page);
+    // The keyboard side ended it (a key, Esc, a click on OK or Cancel).
+    if (!draft.hk_pad_capture || !capturing() || g_capture_owner != page || action < 0) {
+        stop_hotkey_pad_capture(page, draft);
+        return;
+    }
+    const PadInput first = draft.hk_pad_chord.first();
+    PadInput fresh = kPadInputNone;
+    bool first_down = false;
+    if (draft.hk_pad_device == InputDevice::xinput) {
+        bool connected = false;
+        const PadInput now = read_gamepad(draft.hk_pad_slot, connected);
+        if (!connected) {
+            return;
+        }
+        // Went down since the last tick; the lowest one, so a single press
+        // binds a single input.
+        const PadInput edge = now & ~draft.hk_pad_previous & ~first;
+        fresh = edge & (~edge + 1u);
+        first_down = first != kPadInputNone && (now & first) != 0;
+        draft.hk_pad_previous = now;
+    } else {
+        DIJOYSTATE2 now{};
+        if (!read_dinput(draft.hk_pad_slot, now)) {
+            return;
+        }
+        fresh = first_dinput_press(now, draft.hk_pad_previous_di);
+        if (fresh == first) {
+            fresh = kPadInputNone;
+        }
+        first_down = first != kPadInputNone && dinput_active(now, first);
+        draft.hk_pad_previous_di = now;
+    }
+    genx::PadChord chord;
+    if (!draft.hk_pad_chord.feed(fresh, first_down, chord)) {
+        // The first button is down: say so, and that a second makes a combo.
+        if (first == kPadInputNone && draft.hk_pad_chord.first() != kPadInputNone) {
+            const DiModel di_model = draft.hk_pad_device == InputDevice::dinput
+                                         ? dinput_model(draft.hk_pad_slot)
+                                         : DiModel::generic;
+            const auto text = pad_code_name(draft.hk_pad_chord.first(), draft.hk_pad_device, di_model) + L" + ...";
+            set_list_subitem(GetDlgItem(page, IDC_HK_LIST), action, 2, text.c_str());
+        }
+        return;
+    }
+    stop_hotkey_pad_capture(page, draft);
+    end_capture();
+    assign_pad_hotkey(page, draft, action, chord);
 }
 
 INT_PTR CALLBACK hotkeys_page_proc(HWND page, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -7531,14 +8031,21 @@ INT_PTR CALLBACK hotkeys_page_proc(HWND page, UINT message, WPARAM wparam, LPARA
                                GetSystemMetrics(SM_CXVSCROLL) - 4;
             LVCOLUMNW column{};
             column.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
-            column.cx = usable * 3 / 5;
+            const int action_width = usable * 44 / 100;
+            const int key_width = usable * 28 / 100;
+            column.cx = action_width;
             column.pszText = const_cast<wchar_t*>(L"Action");
             column.iSubItem = 0;
             SendMessageW(list, LVM_INSERTCOLUMNW, 0, reinterpret_cast<LPARAM>(&column));
-            column.cx = usable - usable * 3 / 5;
+            column.cx = key_width;
             column.pszText = const_cast<wchar_t*>(L"Key");
             column.iSubItem = 1;
             SendMessageW(list, LVM_INSERTCOLUMNW, 1, reinterpret_cast<LPARAM>(&column));
+            // Player 1's pad (issue #52).
+            column.cx = usable - action_width - key_width;
+            column.pszText = const_cast<wchar_t*>(L"Controller");
+            column.iSubItem = 2;
+            SendMessageW(list, LVM_INSERTCOLUMNW, 2, reinterpret_cast<LPARAM>(&column));
             // A list view keeps its own colours and ignores WM_CTLCOLOR, so it
             // has to be told the theme directly or it stays a white panel.
             {
@@ -7560,12 +8067,29 @@ INT_PTR CALLBACK hotkeys_page_proc(HWND page, UINT message, WPARAM wparam, LPARA
                     theme_brush(*draft->state, reinterpret_cast<HDC>(wparam)));
             }
             break;
+        case WM_TIMER:
+            if (wparam == kHotkeyPadTimer && draft != nullptr) {
+                step_hotkey_pad_capture(page, *draft);
+                return TRUE;
+            }
+            break;
+        case WM_SHOWWINDOW:
+            // Player 1 may have moved to another kind of pad on the Input
+            // page; the Controller column shows that pad's bindings.
+            if (wparam != FALSE && draft != nullptr && !capturing()) {
+                for (int action = 0; action < kHkCount; ++action) {
+                    update_hotkey_row(page, *draft, action);
+                }
+            }
+            break;
         case WM_APP_CAPTURE_DONE: {
             if (draft == nullptr) {
                 break;
             }
             const UINT key = g_capture_key;
             end_capture();
+            // A key won: the pad stops listening.
+            stop_hotkey_pad_capture(page, *draft);
             const int action = selected_hotkey(page);
             if (action < 0) {
                 break;
@@ -7615,15 +8139,20 @@ INT_PTR CALLBACK hotkeys_page_proc(HWND page, UINT message, WPARAM wparam, LPARA
                     start_hotkey_capture(page);
                     return TRUE;
                 case IDC_HK_CLEAR: {
+                    // The key and the controller binding both: Clear means
+                    // the action does nothing until it is assigned again.
                     const int action = selected_hotkey(page);
                     if (action >= 0) {
                         draft->hotkeys[action] = Hotkey{};
+                        draft->pad_hotkeys[action] = PadHotkey{};
                         update_hotkey_row(page, *draft, action);
                     }
                     return TRUE;
                 }
                 case IDC_HK_DEFAULTS:
+                    // The default for a controller is nothing bound.
                     set_default_hotkeys(draft->hotkeys);
+                    draft->pad_hotkeys = {};
                     fill_hotkey_list(page, *draft);
                     return TRUE;
                 default:
@@ -9164,6 +9693,8 @@ INT_PTR CALLBACK configure_proc(HWND dialog, UINT message, WPARAM wparam, LPARAM
                     update_sms_port1(state);
                     state.profile_names = draft->profile_names;
                     state.hotkeys = draft->hotkeys;
+                    state.pad_hotkeys = draft->pad_hotkeys;
+                    sync_pad_hotkey_timer(state);
                     // Whatever the players were, they may not be that now, and
                     // a mouse claimed by a gun that no longer exists would keep
                     // its slot. Pairing starts again from the next movement.
@@ -9649,6 +10180,7 @@ void show_configure(RuntimeState& state) {
     draft.sms_port1 = state.sms_port1;
     draft.profile_names = state.profile_names;
     draft.hotkeys = state.hotkeys;
+    draft.pad_hotkeys = state.pad_hotkeys;
     DialogBoxParamW(state.instance, MAKEINTRESOURCEW(IDD_CONFIGURE), state.window, configure_proc,
                     reinterpret_cast<LPARAM>(&draft));
 }
@@ -9981,6 +10513,15 @@ bool handle_hotkey_down(RuntimeState& state, UINT key, bool ctrl, bool shift, bo
     if (action < 0) {
         return false;
     }
+    return run_hotkey_action(state, action);
+}
+
+// One hotkey's action, whichever way it was asked for: a key chord, or a
+// controller button (issue #52).
+bool run_hotkey_action(RuntimeState& state, int action) {
+    if (action < 0 || action >= kHkCount) {
+        return false;
+    }
     // Bounded at BOTH ends. These used to test only the lower bound, which
     // silently swallowed every action numbered above the state slots: the
     // four Open ROM hotkeys, the diagnostic log and the piano all landed in
@@ -10070,24 +10611,30 @@ bool handle_hotkey_up(RuntimeState& state, UINT key) {
         if (!hotkey_is_held(action) || state.hotkeys[action].key != key) {
             continue;
         }
-        if (action == kHkTurbo) {
-            state.turbo_held = false;
-            // Leave nothing pressed behind on the phase it happened to stop on.
-            if (!kind_is_light_gun(state.players[0].kind)) {
-                apply_pad_button(state, 0, PadButton::a, false);
-                apply_pad_button(state, 0, PadButton::b, false);
-                apply_pad_button(state, 0, PadButton::c, false);
-            }
-        }
-        if (action == kHkFastForward) {
-            state.fast_forward_held = false;
-        }
-        if (action == kHkRewind) {
-            state.rewind_held = false;
-        }
+        release_held_hotkey(state, action);
         consumed = true;
     }
     return consumed;
+}
+
+// The end of a held action (turbo, fast forward, rewind), from a key or a
+// controller button.
+void release_held_hotkey(RuntimeState& state, int action) {
+    if (action == kHkTurbo) {
+        state.turbo_held = false;
+        // Leave nothing pressed behind on the phase it happened to stop on.
+        if (!kind_is_light_gun(state.players[0].kind)) {
+            apply_pad_button(state, 0, PadButton::a, false);
+            apply_pad_button(state, 0, PadButton::b, false);
+            apply_pad_button(state, 0, PadButton::c, false);
+        }
+    }
+    if (action == kHkFastForward) {
+        state.fast_forward_held = false;
+    }
+    if (action == kHkRewind) {
+        state.rewind_held = false;
+    }
 }
 
 // --- the light-gun crosshair -----------------------------------------------
@@ -12231,6 +12778,7 @@ void begin_gear_link(RuntimeState& primary) {
         return;
     }
     second->window = hwnd;
+    sync_pad_hotkey_timer(*second);
     apply_window_theme(hwnd, second->dark_theme);
     sync_menu_state(*second);
     ShowWindow(hwnd, SW_SHOW);
@@ -12995,7 +13543,18 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
                 KillTimer(hwnd, kModalFrameTimer);
             }
             return DefWindowProcW(hwnd, message, wparam, lparam);
+        case WM_APP_PAD_HOTKEY:
+            // A controller hotkey (issue #52), run here where a keyboard one
+            // would be. Checked again: a dialog may have opened since the post.
+            if (state != nullptr && pad_hotkeys_allowed(*state)) {
+                run_hotkey_action(*state, static_cast<int>(wparam));
+            }
+            return 0;
         case WM_TIMER:
+            if (wparam == kPadHotkeyTimer && state != nullptr) {
+                poll_pad_hotkeys_idle(*state);
+                return 0;
+            }
             if (wparam == kModalFrameTimer && state != nullptr) {
                 // Paced against the same deadline the main loop uses, so time
                 // spent in a menu runs at speed rather than as fast as the timer
@@ -13692,6 +14251,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     // devices are bound to nothing, because the enumeration has to run before
     // the window is created.
     set_dinput_owner(hwnd);
+    // Controller hotkeys read while nothing is running need their timer, and
+    // that needs the window (issue #52).
+    sync_pad_hotkey_timer(state);
     // Made at startup rather than on first write, so File > Open log folder
     // always has somewhere to go and a fresh install has the folder waiting.
     (void)log_directory();

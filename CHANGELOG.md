@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.1.7 (unreleased)
+
+### Added
+
+- **Hotkeys on a controller** (issue #52). The Hotkeys page only took
+  keyboard keys; controllers were never connected to it. Every hotkey can
+  now have a button on player 1's controller (XInput or DirectInput) as
+  well as a key, shown in a new **Controller** column. Press **Assign**, then
+  press a button for a single-button hotkey, or hold one button and press
+  another for a combo, so a hotkey doesn't have to take a button away from
+  the game. Fast forward, rewind and turbo run while the button is held.
+  Play / pause works from the controller while the game is paused, and the
+  Open ROM hotkeys work before a game is loaded. Controller hotkeys only
+  act while GenX is the window in front. None are set out of the box, and
+  a settings file without them is read and saved exactly as before.
+
 ## v1.1.6 (2026-11-30)
 
 ### Fixed

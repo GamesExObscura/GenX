@@ -169,8 +169,8 @@ IDD_PAGE_HOTKEYS DIALOGEX 0, 0, 348, 274
 STYLE DS_SETFONT | DS_FIXEDSYS | DS_CONTROL | WS_CHILD
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
-    LTEXT           "Double-click an action, or select it and press Assign, then press the keys to bind. Esc cancels.", IDC_HK_NOTE, 8, 5, 332, 9
-    CONTROL         "", IDC_HK_LIST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 8, 18, 332, 232
+    LTEXT           "Double-click an action, or select it and press Assign, then press the keys to bind - or a button on player 1's controller (hold one and press another for a combo). Esc cancels.", IDC_HK_NOTE, 8, 4, 332, 18
+    CONTROL         "", IDC_HK_LIST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 8, 25, 332, 225
     PUSHBUTTON      "Assign", IDC_HK_ASSIGN, 8, 255, 56, 15
     PUSHBUTTON      "Clear", IDC_HK_CLEAR, 68, 255, 56, 15
     PUSHBUTTON      "Restore defaults", IDC_HK_DEFAULTS, 128, 255, 78, 15

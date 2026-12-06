@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.1.7 (unreleased)
+## v1.1.7 (2026-12-06)
 
 ### Added
 

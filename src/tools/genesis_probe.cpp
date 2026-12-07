@@ -19,6 +19,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "mercury/genesis/genesis.hpp"
@@ -1094,6 +1095,26 @@ int run_summary(const std::filesystem::path& rom, int frames, const std::filesys
     // meant to behave identically - a rewrite of a part, say - must print the
     // same hashes, and the first frame where they part says when.
     const std::vector<int> state_hash_at = frame_list("MERCURY_STATE_HASH_AT");
+    // MERCURY_SWAP_AT=<frame>:<image>[|<frame>:<image>...] changes the disc at
+    // those frames the way File > Swap Disc does (SegaCd::swap_disc: the tray
+    // opens, the disc changes, the tray closes, the game keeps running). For a
+    // multi-disc game's change-over, and for a swap that fails - a path that
+    // is not there leaves the tray empty. '|' because a path cannot hold one.
+    std::vector<std::pair<int, std::string>> swaps;
+    if (const char* e = std::getenv("MERCURY_SWAP_AT"); e != nullptr && *e != '\0') {
+        const std::string text(e);
+        std::size_t at = 0;
+        while (at < text.size()) {
+            const std::size_t bar = text.find('|', at);
+            const std::string piece = text.substr(at, bar == std::string::npos ? std::string::npos : bar - at);
+            const std::size_t colon = piece.find(':');
+            if (colon != std::string::npos) {
+                swaps.emplace_back(std::atoi(piece.substr(0, colon).c_str()), piece.substr(colon + 1));
+            }
+            if (bar == std::string::npos) break;
+            at = bar + 1;
+        }
+    }
     for (int frame = 0; frame < frames; ++frame) {
         m68k_trace_frame = frame;
         if (!script.empty()) {
@@ -1127,6 +1148,13 @@ int run_summary(const std::filesystem::path& rom, int frames, const std::filesys
         // a 32X sweep that resets is measuring the reset and not the game.
         if (auto_input && frame == frames / 8 && !no_reset) {
             machine.soft_reset();
+        }
+        for (const auto& swap : swaps) {
+            if (swap.first == frame && machine.cd_unit_active()) {
+                std::string swap_error;
+                const bool swapped = machine.segacd().swap_disc(std::filesystem::path(swap.second), swap_error);
+                std::printf("swap %d %s %s\n", frame, swapped ? "ok" : "failed", swap_error.c_str());
+            }
         }
         machine.run_frame();
         // MERCURY_EXC_WATCH=<vector> reports the first time that exception is

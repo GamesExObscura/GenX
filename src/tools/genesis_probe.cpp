@@ -1072,18 +1072,28 @@ int run_summary(const std::filesystem::path& rom, int frames, const std::filesys
         }
     }
 
-    std::vector<int> frame_hash_at;
-    if (const char* e = std::getenv("MERCURY_FRAME_HASH_AT"); e != nullptr && *e != '\0') {
-        std::string text(e);
-        std::size_t at = 0;
-        while (at < text.size()) {
-            const std::size_t comma = text.find(',', at);
-            const std::string piece = text.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
-            if (!piece.empty()) frame_hash_at.push_back(std::atoi(piece.c_str()));
-            if (comma == std::string::npos) break;
-            at = comma + 1;
+    const auto frame_list = [](const char* name) {
+        std::vector<int> frames_out;
+        if (const char* e = std::getenv(name); e != nullptr && *e != '\0') {
+            std::string text(e);
+            std::size_t at = 0;
+            while (at < text.size()) {
+                const std::size_t comma = text.find(',', at);
+                const std::string piece = text.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+                if (!piece.empty()) frames_out.push_back(std::atoi(piece.c_str()));
+                if (comma == std::string::npos) break;
+                at = comma + 1;
+            }
         }
-    }
+        return frames_out;
+    };
+    const std::vector<int> frame_hash_at = frame_list("MERCURY_FRAME_HASH_AT");
+    // MERCURY_STATE_HASH_AT=a,b,c prints "statehash <frame> <hash>" of the
+    // whole save state at those frames (0-based): every RAM, every register,
+    // the CD drive, data controller and graphics chip. Two builds that are
+    // meant to behave identically - a rewrite of a part, say - must print the
+    // same hashes, and the first frame where they part says when.
+    const std::vector<int> state_hash_at = frame_list("MERCURY_STATE_HASH_AT");
     for (int frame = 0; frame < frames; ++frame) {
         m68k_trace_frame = frame;
         if (!script.empty()) {
@@ -1184,6 +1194,14 @@ int run_summary(const std::filesystem::path& rom, int frames, const std::filesys
                 }
             }
             std::printf("framehash %d %016llX\n", frame, static_cast<unsigned long long>(hash));
+        }
+        if (std::find(state_hash_at.begin(), state_hash_at.end(), frame) != state_hash_at.end()) {
+            const auto blob = machine.save_state_blob();
+            std::uint64_t hash = 1469598103934665603ull;
+            for (const auto byte : blob) {
+                hash = (hash ^ static_cast<std::uint8_t>(byte)) * 1099511628211ull;
+            }
+            std::printf("statehash %d %016llX %zu\n", frame, static_cast<unsigned long long>(hash), blob.size());
         }
         pc_samples.push_back(machine.m68k().registers().pc);
         if (machine.vdp().display_enabled()) ++display_on_frames;

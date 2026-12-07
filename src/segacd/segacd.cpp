@@ -989,6 +989,30 @@ void SegaCd::sub_register_write16(std::uint32_t address, std::uint16_t value) no
             // The last command word: the drive takes the command now.
             regs_[0x25] = 0;
             cdd_command();
+            {
+                // MERCURY_SCD_CDD_REPLY_LOG=1: EVERY drive command, status
+                // polls included, with the ten reply nibbles it left and the
+                // drive's own state - the strictest record of the drive
+                // there is, for comparing two builds command by command.
+                static const bool reply_logging = [] {
+                    const char* e = std::getenv("MERCURY_SCD_CDD_REPLY_LOG");
+                    return e != nullptr && *e != '0';
+                }();
+                if (reply_logging) {
+                    char command[11] = {};
+                    char reply[11] = {};
+                    for (int i = 0; i < 10; ++i) {
+                        const std::uint16_t c = regs_[(0x42 >> 1) + i / 2];
+                        const std::uint16_t r = regs_[(0x38 >> 1) + i / 2];
+                        command[i] = "0123456789ABCDEF"[((i & 1) != 0 ? c : (c >> 8)) & 0x0F];
+                        reply[i] = "0123456789ABCDEF"[((i & 1) != 0 ? r : (r >> 8)) & 0x0F];
+                    }
+                    std::fprintf(stderr, "[cddr] f%d c=%s r=%s %04X st=%X pend=%X lba=%d trk=%d lat=%d scan=%d\n",
+                                 static_cast<int>(now_ / (kSubClockHz / 60)), command, reply, regs_[0x36 >> 1],
+                                 cdd_status_, cdd_pending_, cdd_lba_, cdd_track_, cdd_latency_,
+                                 cdd_scan_offset_);
+                }
+            }
             return;
         case 0x66:
             // The trace vector base: writing it starts a graphics operation.
@@ -1246,6 +1270,23 @@ void SegaCd::clock(std::uint32_t cycles) noexcept {
     }
     if (gfx_busy()) {
         gfx_update();
+        // MERCURY_SCD_GFX_LOG=1: one line per finished graphics operation -
+        // its registers and a hash of all of Word RAM afterwards - so two
+        // builds can be compared operation by operation, not only at the
+        // frames a state hash happens to sample.
+        static const bool gfx_logging = [] {
+            const char* e = std::getenv("MERCURY_SCD_GFX_LOG");
+            return e != nullptr && *e != '0';
+        }();
+        if (gfx_logging && !gfx_busy()) {
+            std::uint64_t hash = 1469598103934665603ull;
+            for (const auto byte : word_ram_) hash = (hash ^ byte) * 1099511628211ull;
+            std::fprintf(stderr, "[gfx] f%d mode=%04X %04X stamp=%04X map=%04X buf=%04X off=%04X w=%04X h=%04X trace=%04X ram=%016llX\n",
+                         static_cast<int>(now_ / (kSubClockHz / 60)), regs_[0x02 >> 1], regs_[0x58 >> 1],
+                         regs_[0x5A >> 1], regs_[0x5C >> 1], regs_[0x5E >> 1], regs_[0x60 >> 1],
+                         regs_[0x62 >> 1], regs_[0x64 >> 1], regs_[0x66 >> 1],
+                         static_cast<unsigned long long>(hash));
+        }
     }
 }
 

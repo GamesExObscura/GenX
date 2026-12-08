@@ -2217,6 +2217,10 @@ bool Genesis::load_state_blob(const std::vector<std::uint8_t>& blob, std::string
         return false;
     }
     if (version >= 5) {
+        if ((media & kMediaCd) != 0 && version < kOldestCdVersion) {
+            error = "save state is from an older build whose Sega CD hardware this one cannot restore";
+            return false;
+        }
         if (((media & kMediaCd) != 0) != cd_unit_active()) {
             error = cd_mode_       ? "save state is from a cartridge, not a Sega CD disc"
                     : cd_attached_ ? "save state was made without the disc under the cartridge"

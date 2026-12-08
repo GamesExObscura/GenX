@@ -1,4 +1,4 @@
-﻿cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.20)
 
 project(Mercury LANGUAGES CXX)
 
@@ -43,9 +43,9 @@ add_library(mercury
     src/segacd/disc.cpp
     src/segacd/segacd.cpp
     src/segacd/segacd_cdc.cpp
-    src/segacd/segacd_cdd.cpp
-    src/segacd/segacd_gfx.cpp
-    src/segacd/segacd_pcm.cpp
+    src/segacd/segacd_drive_mcu.cpp
+    src/segacd/segacd_stamp.cpp
+    src/segacd/segacd_rf5c164.cpp
     src/genesis/cartridge.cpp
     src/genesis/eeprom.cpp
     src/genesis/spi_eeprom.cpp

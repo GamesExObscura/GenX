@@ -155,8 +155,8 @@ class SegaCd {
     // The whole CD side, in one pass that serves both directions.
     //
     // THE STRUCTS GO FIELD BY FIELD, never whole. Several of them have gaps
-    // the compiler pads - PcmChannel has two bytes of it between `ls` and
-    // `st` - and padding holds whatever was on the stack. Written raw, two
+    // the compiler pads - PcmVoice has a byte of it between `start_page` and
+    // `position` - and padding holds whatever was on the stack. Written raw, two
     // machines in exactly the same state would save different bytes, and
     // netplay, which compares the hash of a save state at both ends, would
     // call that a desync.
@@ -192,12 +192,15 @@ class SegaCd {
         ar(timer_left_);
         ar(stopwatch_base_);
         ar(cdd_phase_);
-        ar(cdd_status_);
-        ar(cdd_pending_);
-        ar(cdd_latency_);
-        ar(cdd_lba_);
-        ar(cdd_track_);
-        ar(cdd_scan_offset_);
+        ar(drive_.state);
+        ar(drive_.then);
+        ar(drive_.report);
+        ar(drive_.toc_track);
+        ar(drive_.busy_ticks);
+        ar(drive_.sector);
+        ar(drive_.target);
+        ar(drive_.scan);
+        ar(drive_.spoken_to);
         ar(fader_);
 
         ar(cdc_.ifstat);
@@ -216,30 +219,32 @@ class SegaCd {
         ar(cdc_.decoder_until);
         ar(cdc_.ram);
 
-        ar(gfx_.clock);
-        ar(gfx_.cycles_per_line);
-        ar(gfx_.dot_mask);
-        ar(gfx_.stamp_shift);
-        ar(gfx_.map_shift);
-        ar(gfx_.map_base);
-        ar(gfx_.trace);
-        ar(gfx_.buffer_offset);
-        ar(gfx_.buffer_start);
+        ar(stamp_.running);
+        ar(stamp_.reached);
+        ar(stamp_.vector);
+        ar(stamp_.line_first_dot);
+        ar(stamp_.next_dot);
+        ar(stamp_.dots_drawn);
+        ar(stamp_.line_open);
+        ar(stamp_.x);
+        ar(stamp_.y);
+        ar(stamp_.step_x);
+        ar(stamp_.step_y);
 
-        for (auto& channel : pcm_channels_) {
-            ar(channel.env);
-            ar(channel.pan);
-            ar(channel.fd);
-            ar(channel.ls);
-            ar(channel.st);
-            ar(channel.addr);
+        for (auto& voice : pcm_.voices) {
+            ar(voice.volume);
+            ar(voice.balance);
+            ar(voice.step);
+            ar(voice.loop_at);
+            ar(voice.start_page);
+            ar(voice.position);
         }
-        ar(pcm_ram_);
-        ar(pcm_bank_);
-        ar(pcm_on_);
-        ar(pcm_selected_);
-        ar(pcm_enabled_);
-        ar(pcm_clock_);
+        ar(pcm_.keyed_off);
+        ar(pcm_.sounding);
+        ar(pcm_.bank);
+        ar(pcm_.voice);
+        ar(pcm_.clock);
+        ar(wave_ram_);
         // Both queues are emptied (PCM) or trimmed to 4704 samples (CD audio)
         // every frame, so 64K is far more than either can hold when a state
         // is taken - and a ceiling for one that arrives from elsewhere.
@@ -276,6 +281,7 @@ class SegaCd {
         kPause = 0x04,
         kTrayOpen = 0x05,
         kReadingToc = 0x09,
+        kTracking = 0x0A,
         kNoDisc = 0x0B,
         kDiscEnd = 0x0C,
     };
@@ -356,13 +362,17 @@ class SegaCd {
     // --- clocks ------------------------------------------------------------------
     void clock(std::uint32_t sub_cycles) noexcept;
 
-    // --- CD drive ----------------------------------------------------------------
-    void cdd_reset() noexcept;
-    void cdd_tick() noexcept;     // 75 times a second
-    void cdd_command() noexcept;  // the BIOS wrote a command
-    void cdd_write_checksum() noexcept;
-    void cdd_report_time(int lba) noexcept;
-    void cdd_play_audio_block() noexcept;
+    // --- the CD drive's controller (segacd_drive_mcu.cpp) ---------------------
+    void drive_power() noexcept;    // a reset, or a disc going in or coming out
+    void drive_tick() noexcept;     // 75 times a second: one block under the head
+    void drive_command() noexcept;  // the sub CPU sent the ten command nibbles
+    void drive_report() noexcept;   // rebuild the ten status nibbles
+    void drive_seek(int target, std::uint8_t then) noexcept;
+    // The block under the head, to the decoder or the speakers; true when it
+    // was music.
+    bool drive_deliver() noexcept;
+    // The block the data decoder is being given (see cdc_decode_block).
+    [[nodiscard]] int drive_sector() const noexcept { return drive_.sector; }
 
     // --- CD data controller (LC8951) ---------------------------------------------
     void cdc_reset() noexcept;
@@ -376,18 +386,25 @@ class SegaCd {
     void cdc_update_decoder_window() noexcept;
     void cdc_raise_if_edge(std::uint8_t previous_irq) noexcept;
 
-    // --- graphics ASIC (rotation and scaling) -------------------------------------
-    void gfx_reset() noexcept;
-    void gfx_start(std::uint16_t trace_base) noexcept;
-    void gfx_update() noexcept;
-    void gfx_render_line(std::uint32_t buffer_index, std::uint32_t width) noexcept;
-    [[nodiscard]] bool gfx_busy() const noexcept { return (hi(0x58 >> 1) & 0x80) != 0; }
+    // --- stamp renderer: the graphics chip (segacd_stamp.cpp) -------------------
+    void stamp_reset() noexcept;
+    void stamp_begin() noexcept;  // the trace table address was written
+    void stamp_run() noexcept;    // catch the chip up to now_
+    [[nodiscard]] bool stamp_running() const noexcept { return stamp_.running; }
+    // One dot of the source picture at the current position, 0-15.
+    [[nodiscard]] std::uint8_t stamp_sample() const noexcept;
+    // One dot into the image buffer, through the priority mode.
+    void stamp_put(std::uint32_t dot_address, std::uint8_t dot) noexcept;
+    void stamp_open_line() noexcept;
+    void stamp_close_line() noexcept;
 
-    // --- PCM (RF5C164) -------------------------------------------------------------
+    // --- PCM (RF5C164, segacd_pcm.cpp) ---------------------------------------------
     void pcm_reset() noexcept;
     void pcm_write(std::uint32_t offset, std::uint8_t value) noexcept;
     [[nodiscard]] std::uint8_t pcm_read(std::uint32_t offset) noexcept;
-    void pcm_catch_up() noexcept;
+    void pcm_catch_up() noexcept;          // play every sample due up to now_
+    void pcm_play_sample() noexcept;       // one output sample, all eight voices
+    [[nodiscard]] std::uint32_t pcm_window() const noexcept { return static_cast<std::uint32_t>(pcm_.bank) << 12; }
 
     // --- state -----------------------------------------------------------------
     mercury::core::M68kCpu sub_;
@@ -435,14 +452,19 @@ class SegaCd {
     // The drive's 75Hz clock, counted in thirds of a sub-CPU cycle.
     std::uint64_t cdd_phase_ = 0;
 
-    // Drive state.
-    std::uint8_t cdd_status_ = kNoDisc;
-    std::uint8_t cdd_pending_ = 0;   // state to enter once a seek finishes
-    int cdd_latency_ = 0;            // 75Hz ticks until the drive is ready
-    int cdd_lba_ = 0;
-    int cdd_track_ = 0;
-    int cdd_scan_offset_ = 0;
-    std::uint16_t fader_ = 0x400;
+    // The drive: its mechanism and what its controller last reported.
+    struct Drive {
+        std::uint8_t state = kNoDisc;   // status nibble 0
+        std::uint8_t then = kPause;     // what a seek, track jump or TOC read ends in
+        std::uint8_t report = 0;        // the report the sub CPU last asked for (nibble 1)
+        std::uint8_t toc_track = 1;     // the track a "track start" report describes
+        int busy_ticks = 0;             // 75Hz ticks until that seek/jump/TOC read is over
+        int sector = 0;                 // the block under the head; negative in the lead-in
+        int target = 0;                 // where the seek is going
+        int scan = 0;                   // blocks per tick while scanning, signed
+        bool spoken_to = false;         // a command has come since power-on: it reports
+    } drive_;
+    std::uint16_t fader_ = 0x400;       // CD audio volume ($34), 0x400 = full
 
     // Data controller state.
     struct Cdc {
@@ -467,36 +489,43 @@ class SegaCd {
         std::vector<std::uint8_t> ram = std::vector<std::uint8_t>(0x4000 + 2352, 0);
     } cdc_;
 
-    // Graphics ASIC state, for the operation in progress. Offsets are byte
-    // offsets into 2M Word RAM; positions are in the chip's fixed point.
-    struct Gfx {
-        std::uint64_t clock = 0;            // sub cycle the operation has reached
-        std::uint32_t cycles_per_line = 1;
-        std::uint32_t dot_mask = 0x07FFFF;  // stamp map size, in 13.11 dots
-        std::uint32_t stamp_shift = 15;
-        std::uint32_t map_shift = 4;
-        std::uint32_t map_base = 0;
-        std::uint32_t trace = 0;
-        std::uint32_t buffer_offset = 0;
-        std::uint32_t buffer_start = 0;
-    } gfx_;
+    // The stamp renderer's job in progress (see segacd_stamp.cpp). Addresses
+    // in the image buffer count DOTS - half-bytes - from the start of Word
+    // RAM; the trace table address counts bytes.
+    struct StampJob {
+        bool running = false;
+        std::uint64_t reached = 0;        // the sub-CPU cycle the chip has worked up to
+        std::uint32_t vector = 0;         // byte address of the next line's trace vector
+        std::uint32_t line_first_dot = 0; // where the current line starts in the buffer
+        std::uint32_t next_dot = 0;       // where the next dot of it goes
+        std::uint16_t dots_drawn = 0;     // of the current line
+        bool line_open = false;           // its trace vector has been read
+        std::uint32_t x = 0;              // the source position, 13.11 fixed point,
+        std::uint32_t y = 0;              //   24 bits
+        std::uint32_t step_x = 0;         // added per dot; sign-extended 5.11
+        std::uint32_t step_y = 0;
+    } stamp_;
+    std::uint64_t stamp_started_ = 0;  // MERCURY_SCD_STAMP_LOG only; not saved
 
-    // PCM chip state.
-    struct PcmChannel {
-        std::uint8_t env = 0;
-        std::uint8_t pan = 0xFF;
-        std::uint16_t fd = 0;     // step, 5.11 fixed point
-        std::uint16_t ls = 0;     // loop start
-        std::uint32_t st = 0;     // start, 16.11 fixed point
-        std::uint32_t addr = 0;   // current position, 16.11 fixed point
+    // The PCM chip (segacd_pcm.cpp): eight voices reading 8-bit samples out of
+    // 64KB of wave RAM, each at its own pitch, volume and balance.
+    struct PcmVoice {
+        std::uint8_t volume = 0;      // register 0
+        std::uint8_t balance = 0;     // register 1: left in bits 3-0, right in bits 7-4
+        std::uint16_t step = 0;       // registers 2-3: added to the position every sample
+        std::uint16_t loop_at = 0;    // registers 4-5: the byte a $FF sample sends it back to
+        std::uint8_t start_page = 0;  // register 6: the 256-byte page it starts from
+        std::uint32_t position = 0;   // byte address << 11 (27 bits: 16 whole, 11 fraction)
     };
-    std::array<PcmChannel, 8> pcm_channels_{};
-    std::vector<std::uint8_t> pcm_ram_ = std::vector<std::uint8_t>(kPcmRamSize, 0);
-    std::uint32_t pcm_bank_ = 0;       // byte offset of the 4KB window
-    std::uint8_t pcm_on_ = 0;          // bit per channel, 1 = playing
-    std::uint8_t pcm_selected_ = 0;
-    bool pcm_enabled_ = false;
-    std::uint64_t pcm_clock_ = 0;      // sub cycle the chip has been run up to
+    struct PcmChip {
+        std::array<PcmVoice, 8> voices{};
+        std::uint8_t keyed_off = 0xFF;  // register 8 as written: a 1 bit holds that voice silent
+        bool sounding = false;          // register 7 bit 7: the chip as a whole plays
+        std::uint8_t bank = 0;          // register 7 bits 3-0, written with bit 6 clear: the 4KB the CPU sees
+        std::uint8_t voice = 0;         // register 7 bits 2-0, written with bit 6 set: whose registers 0-6 are
+        std::uint64_t clock = 0;        // the sub-CPU cycle it has played up to
+    } pcm_;
+    std::vector<std::uint8_t> wave_ram_ = std::vector<std::uint8_t>(kPcmRamSize, 0);
     // Chip-rate output waiting to be resampled to kAudioRate.
     std::vector<std::int32_t> pcm_native_;
     double pcm_resample_phase_ = 0.0;

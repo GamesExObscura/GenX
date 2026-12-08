@@ -328,7 +328,13 @@ private:
     //
     // Version 10 appends the VDP's address latch (issue #34) - the top two
     // address bits a lone first command word takes.
-    static constexpr std::uint32_t kStateVersion = 10;
+    //
+    // Version 11 is the Sega CD's own model: its graphics chip, sound chip,
+    // drive and data decoder keep different state from the versions before,
+    // so a Sega CD state older than 11 is refused (kOldestCdVersion) rather
+    // than read with every field out of place. Cartridge states are unchanged.
+    static constexpr std::uint32_t kStateVersion = 11;
+    static constexpr std::uint32_t kOldestCdVersion = 11;
     static constexpr std::uint8_t kMediaCd = 0x01;
     static constexpr std::uint8_t kMedia32x = 0x02;
     static constexpr std::uint8_t kMediaSvp = 0x04;

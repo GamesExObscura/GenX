@@ -159,13 +159,13 @@ bool SegaCd::insert_disc(const std::filesystem::path& image, std::string& error)
     if (!disc_.open(image, error)) {
         return false;
     }
-    cdd_reset();
+    drive_power();
     return true;
 }
 
 void SegaCd::eject_disc() {
     disc_.close();
-    cdd_reset();
+    drive_power();
 }
 
 void SegaCd::restore_backup_ram(const std::vector<std::uint8_t>& bytes) noexcept {
@@ -216,18 +216,24 @@ void SegaCd::format_backup_ram() noexcept {
 }
 
 void SegaCd::sanitize_loaded() noexcept {
-    // The PCM window is one of sixteen 4KB banks and the register picks one of
-    // eight channels - both index memory directly, so a file's word on them
-    // is never taken as given.
-    pcm_bank_ &= 0xF000;
-    pcm_selected_ &= 0x07;
-    // Track numbers run 0..track_count (the last meaning "in the lead-out").
-    // Disc::track() checks its index and throws, which in this noexcept code
-    // ends the program.
-    if (cdd_track_ < 0) cdd_track_ = 0;
-    if (cdd_track_ > disc_.track_count()) cdd_track_ = disc_.track_count();
-    // A seek costs at most a couple of hundred 75Hz ticks.
-    if (cdd_latency_ < 0 || cdd_latency_ > 10'000) cdd_latency_ = 0;
+    // The PCM chip's bank and voice numbers index memory directly, and a
+    // voice's position indexes wave RAM: a file's word on them is never taken
+    // as given.
+    pcm_.bank &= 0x0F;
+    pcm_.voice &= 0x07;
+    for (auto& voice : pcm_.voices) voice.position &= 0x7FFFFFF;
+    // The drive's head stays on the disc or in its lead-in (the reports look
+    // tracks up from it, and Disc::track() throws on a bad index, which in
+    // this noexcept code ends the program); a seek costs at most a couple of
+    // hundred 75Hz ticks; the codes fit their four-bit nibbles.
+    const int last = disc_.lead_out() + 150;
+    drive_.sector = std::clamp(drive_.sector, -1000, last);
+    drive_.target = std::clamp(drive_.target, -1000, last);
+    if (drive_.busy_ticks < 0 || drive_.busy_ticks > 10'000) drive_.busy_ticks = 0;
+    drive_.scan = std::clamp(drive_.scan, -100, 100);
+    drive_.state &= 0x0F;
+    drive_.then &= 0x0F;
+    drive_.report &= 0x0F;
     // Counters that the frame loop works down one step at a time: past these
     // limits they are not a state the hardware can be in, only a hang.
     cdd_phase_ %= 500'000;
@@ -236,19 +242,26 @@ void SegaCd::sanitize_loaded() noexcept {
     };
     bound(budget_, 1'000'000'000'000);
     bound(timer_left_, 100'000'000);
-    // Divides by this; 0 is a crash, not a speed.
-    if (gfx_.cycles_per_line == 0) gfx_.cycles_per_line = 1;
-    if (gfx_.stamp_shift > 31) gfx_.stamp_shift = 15;
-    if (gfx_.map_shift > 31) gfx_.map_shift = 4;
+    // The stamp renderer's addresses index Word RAM and its dot count is
+    // compared with a 9-bit register: keep both in range. Its clock may sit
+    // far behind now_ while idle; running, it is never ahead.
+    stamp_.vector %= 0x40000;
+    stamp_.line_first_dot %= 0x80000;
+    stamp_.next_dot %= 0x80000;
+    stamp_.dots_drawn &= 0x1FF;
+    stamp_.x &= 0xFFFFFF;
+    stamp_.y &= 0xFFFFFF;
+    stamp_.step_x &= 0xFFFFFF;
+    stamp_.step_y &= 0xFFFFFF;
+    if (stamp_.reached > now_) stamp_.reached = now_;
     // The PCM clock is caught up to now_ at the end of every frame, so a real
     // state never has it more than a frame apart; anything further would make
-    // the next catch-up generate samples for ever. (The graphics and CDC DMA
-    // clocks are NOT bounded here: both legitimately sit far behind while
-    // idle, and both catch-ups are already capped - by the lines left in the
-    // job and by the byte counter - so neither can spin.)
+    // the next catch-up generate samples for ever. (The CDC DMA clock is NOT
+    // bounded here: it legitimately sits far behind while idle, and its
+    // catch-up is capped by the byte counter, so it cannot spin.)
     constexpr std::uint64_t kWindow = 50'000'000;
-    const std::uint64_t pcm_distance = pcm_clock_ > now_ ? pcm_clock_ - now_ : now_ - pcm_clock_;
-    if (pcm_distance > kWindow) pcm_clock_ = now_;
+    const std::uint64_t pcm_distance = pcm_.clock > now_ ? pcm_.clock - now_ : now_ - pcm_.clock;
+    if (pcm_distance > kWindow) pcm_.clock = now_;
     // The resampler's position within the next frame's samples: a fraction
     // under a couple of samples. Negative or huge, it becomes an index.
     if (!(pcm_resample_phase_ >= 0.0 && pcm_resample_phase_ < 4.0)) pcm_resample_phase_ = 0.0;
@@ -258,6 +271,7 @@ void SegaCd::reset(bool power_on) {
     if (power_on) {
         std::fill(prg_ram_.begin(), prg_ram_.end(), std::uint8_t{0});
         std::fill(word_ram_.begin(), word_ram_.end(), std::uint8_t{0});
+        std::fill(wave_ram_.begin(), wave_ram_.end(), std::uint8_t{0});
         now_ = 0;
     }
     regs_.fill(0);
@@ -287,9 +301,11 @@ void SegaCd::reset(bool power_on) {
     timer_left_ = 0;
     stopwatch_base_ = now_;
     cdd_phase_ = 0;
-    cdd_reset();
+    drive_ = Drive{};
+    fader_ = 0x400;
+    drive_power();
     cdc_reset();
-    gfx_reset();
+    stamp_reset();
     pcm_reset();
     // Held in reset until the main CPU releases it, which is when the vectors
     // it boots from have been copied into program RAM. Resetting it here as
@@ -299,6 +315,8 @@ void SegaCd::reset(bool power_on) {
     audio_.clear();
     cdda_.clear();
     pcm_native_.clear();
+    pcm_resample_phase_ = 0.0;
+    pcm_last_ = {};
 }
 
 bool SegaCd::sub_running() const noexcept {
@@ -988,7 +1006,7 @@ void SegaCd::sub_register_write16(std::uint32_t address, std::uint16_t value) no
         case 0x4A:
             // The last command word: the drive takes the command now.
             regs_[0x25] = 0;
-            cdd_command();
+            drive_command();
             {
                 // MERCURY_SCD_CDD_REPLY_LOG=1: EVERY drive command, status
                 // polls included, with the ten reply nibbles it left and the
@@ -1007,17 +1025,22 @@ void SegaCd::sub_register_write16(std::uint32_t address, std::uint16_t value) no
                         command[i] = "0123456789ABCDEF"[((i & 1) != 0 ? c : (c >> 8)) & 0x0F];
                         reply[i] = "0123456789ABCDEF"[((i & 1) != 0 ? r : (r >> 8)) & 0x0F];
                     }
-                    std::fprintf(stderr, "[cddr] f%d c=%s r=%s %04X st=%X pend=%X lba=%d trk=%d lat=%d scan=%d\n",
+                    std::fprintf(stderr, "[cddr] f%d c=%s r=%s %04X st=%X then=%X lba=%d to=%d rep=%X busy=%d scan=%d\n",
                                  static_cast<int>(now_ / (kSubClockHz / 60)), command, reply, regs_[0x36 >> 1],
-                                 cdd_status_, cdd_pending_, cdd_lba_, cdd_track_, cdd_latency_,
-                                 cdd_scan_offset_);
+                                 drive_.state, drive_.then, drive_.sector, drive_.target, drive_.report,
+                                 drive_.busy_ticks, drive_.scan);
                 }
             }
             return;
+        case 0x58:
+            // Stamp and map size, repeat. The busy flag on top is the chip's
+            // to set and clear; the sub CPU can only read it.
+            regs_[0x58 >> 1] = static_cast<std::uint16_t>((regs_[0x58 >> 1] & 0x8000) | (value & 0x0007));
+            return;
         case 0x66:
-            // The trace vector base: writing it starts a graphics operation.
+            // The trace table's address: writing it starts the stamp renderer.
             regs_[0x66 >> 1] = value;
-            gfx_start(value);
+            stamp_begin();
             return;
         default:
             break;
@@ -1053,9 +1076,10 @@ void SegaCd::sub_register_write8(std::uint32_t address, std::uint8_t value) noex
                 timer_left_ = 0;
                 stopwatch_base_ = now_;
                 update_sub_interrupt();
-                cdd_reset();
+                // The drive is not on this reset line (see segacd_drive_mcu.cpp);
+                // it rewrites the status words just cleared at its next tick.
                 cdc_reset();
-                gfx_reset();
+                stamp_reset();
                 pcm_reset();
             }
             return;
@@ -1103,6 +1127,14 @@ void SegaCd::sub_register_write8(std::uint32_t address, std::uint8_t value) noex
     }
     const std::uint32_t word = index & 0x1FE;
     if (word >= 0x10 && word < 0x20) {
+        return;
+    }
+    // The stamp renderer's size and repeat bits are in the low byte; the high
+    // byte holds only its busy flag, which a write cannot change.
+    if (word == 0x58) {
+        if ((index & 1) != 0) {
+            set_lo(0x58 >> 1, static_cast<std::uint8_t>(value & 0x07));
+        }
         return;
     }
     // Word-only registers take a byte write as that byte in both halves.
@@ -1256,7 +1288,7 @@ void SegaCd::clock(std::uint32_t cycles) noexcept {
     cdd_phase_ += static_cast<std::uint64_t>(cycles) * 3;
     while (cdd_phase_ >= 500'000) {
         cdd_phase_ -= 500'000;
-        cdd_tick();
+        drive_tick();
         if ((lo(0x1B) & 0x04) != 0) {
             // Pending even while masked, as Genesis Plus GX has it: enabling
             // level 4 later takes the interrupt that was waiting.
@@ -1268,8 +1300,8 @@ void SegaCd::clock(std::uint32_t cycles) noexcept {
     if (cdc_.dma != 0) {
         cdc_run_dma(now_);
     }
-    if (gfx_busy()) {
-        gfx_update();
+    if (stamp_running()) {
+        stamp_run();
         // MERCURY_SCD_GFX_LOG=1: one line per finished graphics operation -
         // its registers and a hash of all of Word RAM afterwards - so two
         // builds can be compared operation by operation, not only at the
@@ -1278,7 +1310,7 @@ void SegaCd::clock(std::uint32_t cycles) noexcept {
             const char* e = std::getenv("MERCURY_SCD_GFX_LOG");
             return e != nullptr && *e != '0';
         }();
-        if (gfx_logging && !gfx_busy()) {
+        if (gfx_logging && !stamp_running()) {
             std::uint64_t hash = 1469598103934665603ull;
             for (const auto byte : word_ram_) hash = (hash ^ byte) * 1099511628211ull;
             std::fprintf(stderr, "[gfx] f%d mode=%04X %04X stamp=%04X map=%04X buf=%04X off=%04X w=%04X h=%04X trace=%04X ram=%016llX\n",
@@ -1396,7 +1428,7 @@ std::string SegaCd::describe() const {
         << ", " << sub_instructions_ << " instructions, pc=" << std::hex
         << sub_.registers().pc << std::dec << "; Word RAM "
         << (one_meg_mode() ? "1M" : "2M") << (one_meg_mode() ? "" : (main_owns_word_ram() ? " (main)" : " (sub)"))
-        << "; drive status " << static_cast<int>(cdd_status_) << " at block " << cdd_lba_
+        << "; drive status " << static_cast<int>(drive_.state) << " at block " << drive_.sector
         << ", " << cdd_commands_ << " commands, " << sectors_decoded_ << " sectors decoded";
     out << "; interrupts";
     for (int level = 1; level <= 6; ++level) {

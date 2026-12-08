@@ -187,7 +187,7 @@ void SegaCd::cdc_run_dma(std::uint64_t now) noexcept {
         regs_[0x05] = static_cast<std::uint16_t>(regs_[0x05] + (count >> 2));
         cdc_.dac = static_cast<std::uint16_t>(cdc_.dac + count);
         for (std::uint32_t i = 0; i < count; ++i) {
-            pcm_ram_[pcm_bank_ + target] = cdc_.ram[source];
+            wave_ram_[pcm_window() + target] = cdc_.ram[source];
             source = (source + 1) & 0x3FFF;
             target = (target + 1) & 0xFFF;
         }
@@ -261,13 +261,13 @@ void SegaCd::cdc_decode_block(std::uint32_t header) noexcept {
     }
     offset += 4;
     if (cdc_.head[0][3] == 0x01) {
-        (void)disc_.read_data(cdd_lba_, cdc_.ram.data() + offset);
+        (void)disc_.read_data(drive_sector(), cdc_.ram.data() + offset);
         offset += 2048;
     } else {
         std::uint8_t sub[4] = {};
         if ((cdc_.ctrl[1] & kModrq) != 0) {
             // Mode 2 decoding: the sub-header twice, then the data.
-            (void)disc_.read_data(cdd_lba_, cdc_.ram.data() + offset + 8, sub);
+            (void)disc_.read_data(drive_sector(), cdc_.ram.data() + offset + 8, sub);
             for (int copy = 0; copy < 2; ++copy) {
                 for (int i = 0; i < 4; ++i) {
                     cdc_.ram[offset + static_cast<std::uint32_t>(copy * 4 + i)] = sub[i];
@@ -277,7 +277,7 @@ void SegaCd::cdc_decode_block(std::uint32_t header) noexcept {
         } else {
             // Without Mode 2 decoding the sub-header is NOT written (Wonder
             // Library needs that).
-            (void)disc_.read_data(cdd_lba_, cdc_.ram.data() + offset, sub);
+            (void)disc_.read_data(drive_sector(), cdc_.ram.data() + offset, sub);
             offset += 2328;
         }
         cdc_.head[1] = {sub[0], sub[1], sub[2], sub[3]};

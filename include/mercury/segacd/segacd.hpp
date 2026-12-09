@@ -527,7 +527,7 @@ class SegaCd {
     // 64KB of wave RAM, each at its own pitch, volume and balance.
     struct PcmVoice {
         std::uint8_t volume = 0;      // register 0
-        std::uint8_t balance = 0;     // register 1: left in bits 3-0, right in bits 7-4
+        std::uint8_t balance = 0xFF;  // register 1: left in bits 3-0, right in bits 7-4 (power-on: both full)
         std::uint16_t step = 0;       // registers 2-3: added to the position every sample
         std::uint16_t loop_at = 0;    // registers 4-5: the byte a $FF sample sends it back to
         std::uint8_t start_page = 0;  // register 6: the 256-byte page it starts from

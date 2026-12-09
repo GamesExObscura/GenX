@@ -19,6 +19,10 @@
 // them. Where those two disagree, the choice here and why:
 //   - balance: ares (and MAME's RF5C68, the same design) put the LEFT level in
 //     the low four bits; BlastEm the right. Low = left here, two against one.
+//   - balance at power-on: ares has every voice full on both sides, BlastEm
+//     silent. Full here. Pier Solar streams its music through voices 0 and 1
+//     and sets only voice 0's balance; with voice 1 silent, its right channel
+//     was gone.
 //   - a $FF sample: both go to the loop address; they differ over a single
 //     sample around the jump. Here the voice jumps and plays the loop's first
 //     byte at once, then steps on from it. A loop whose first byte is also
@@ -33,6 +37,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 
 namespace mercury::segacd {
 
@@ -99,6 +105,16 @@ void SegaCd::pcm_play_sample() noexcept {
 // area, halved (the chip sits on the odd bytes only).
 void SegaCd::pcm_write(std::uint32_t offset, std::uint8_t value) noexcept {
     pcm_catch_up();  // the change takes effect from this moment, not the last sample
+    // MERCURY_SCD_PCM_LOG=1: every register write (not wave RAM), with the
+    // frame and the voice it lands on.
+    static const bool logging = [] {
+        const char* e = std::getenv("MERCURY_SCD_PCM_LOG");
+        return e != nullptr && *e != '0';
+    }();
+    if (logging && offset < kWindowSize) {
+        std::fprintf(stderr, "[pcm] f%d v%u r%u=%02X\n", static_cast<int>(now_ / (kSubClockHz / 60)),
+                     static_cast<unsigned>(pcm_.voice), static_cast<unsigned>(offset), value);
+    }
     if (offset >= kWindowSize) {
         wave_ram_[pcm_window() + (offset & (kWindowSize - 1))] = value;
         return;

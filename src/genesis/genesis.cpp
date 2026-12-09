@@ -291,18 +291,19 @@ void Genesis::reset_internal(bool power_on) noexcept {
 // 59,143. It is also what makes The Lawnmower Man play its intro rather than
 // sit on its title screen.
 //
-// HEART OF THE ALIEN IS THE ONE THAT DISAGREES, measured rather than
-// suspected: over 2400 frames with it on the game holds its display up for
-// 752 frames instead of 2161, reads 73 fewer sectors and never starts its CD
-// audio at all - a black screen. With it off it plays. Two games wanting
-// opposite settings is exactly what the cartridge quirk table exists for, so
-// a disc gets the same treatment, matched on the title in the disc's own
-// header rather than on a file name someone may have changed.
+// Heart of the Alien used to be the exception, with it off: with the Sega CD
+// models GenX had before its own, it held a black screen with it on. With
+// GenX's own models it plays with it on - the same intro and title screen,
+// the same 123 sectors and its CD audio over 6000 frames - and it has to be
+// on now. The BIOS reads each boot block out of the data controller with a
+// loop of `move.w (a2),(a0)+ ; nop` that takes no notice of DSR, one word
+// every 16 cycles on a real 68000 against the controller's 12; charged
+// without its addressing time the loop takes 8, gets ahead of the transfer,
+// and half of what it reads is a word not yet there - so the disc header
+// never matches and the BIOS gives up on the disc. Kept as a switch for the
+// next disc that needs one.
 bool Genesis::disc_charges_ea_time() const {
-    if (!segacd_->disc().loaded()) {
-        return true;
-    }
-    return segacd_->disc().title().rfind("HEART OF THE ALIEN", 0) != 0;
+    return true;
 }
 
 // The discs whose video needs Vdp::set_render_at_hblank - see there. Only

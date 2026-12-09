@@ -232,6 +232,11 @@ Gearsystem's, by Ignacio Sanchez, which is under the GPL version 3 like GenX.
 The lists of games that need a particular region, video timing, mapper or
 controller come from Genesis Plus GX.
 
+The Sega CD's graphics chip, PCM sound chip, CD drive and data controller
+(`src/segacd`) are GenX's own models. BlastEm (GPL version 3) and ares (ISC
+licence) were read to learn how the hardware behaves, including timings
+measured on real consoles; their code was not copied.
+
 ## License
 
 GenX is free software: you can redistribute it and/or modify it under the terms

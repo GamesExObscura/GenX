@@ -23,15 +23,16 @@ namespace mercury::segacd {
 // sixteen command/status words, and interrupts in one direction only - the
 // main CPU can interrupt the sub CPU, never the reverse.
 //
-// Everything here is written from hardware facts. Genesis Plus GX is the
-// reference it was checked against (read, never copied - its licence does not
-// allow that), and each rule that came from there says so.
+// The models are GenX's own, written from how the hardware behaves: the
+// Mega-CD documentation, and BlastEm (GPLv3) and ares (ISC-style licence)
+// read for behaviour, never copied. Each file says where its rules come from
+// and which choices were made where those sources differ; the final judge is
+// the game library.
 //
-// ONE BOOT MODE: from CD. The BIOS sits at the bottom of the main CPU's map,
-// the program RAM window at $020000 and Word RAM at $200000, and there is no
-// cartridge. (A cartridge in the slot with a CD unit attached boots the
-// cartridge instead and moves all of this to $400000; that "mode 1" is not
-// modelled.)
+// The memory map here is the CD boot: the BIOS at the bottom of the main
+// CPU's map, the program RAM window at $020000 and Word RAM at $200000. A
+// cartridge booting with a CD unit attached ("mode 1") sees all of this moved
+// to $400000; genesis.cpp maps it there.
 class SegaCd {
   public:
     static constexpr std::uint32_t kSubClockHz = 12'500'000;
@@ -203,20 +204,25 @@ class SegaCd {
         ar(drive_.spoken_to);
         ar(fader_);
 
-        ar(cdc_.ifstat);
         ar(cdc_.ifctrl);
-        ar(cdc_.dbc);
-        ar(cdc_.dac);
-        ar(cdc_.pt);
-        ar(cdc_.wa);
-        ar(cdc_.ctrl);
-        ar(cdc_.head);
+        ar(cdc_.ifstat);
+        ar(cdc_.ctrl0);
+        ar(cdc_.ctrl1);
+        ar(cdc_.count);
+        ar(cdc_.from);
+        ar(cdc_.write_at);
+        ar(cdc_.block_at);
+        ar(cdc_.header);
+        ar(cdc_.subheader);
         ar(cdc_.stat);
-        ar(cdc_.irq);
-        ar(cdc_.dma);
-        ar(cdc_.halted_dma);
-        ar(cdc_.dma_clock);
-        ar(cdc_.decoder_until);
+        ar(cdc_.decoding);
+        ar(cdc_.decoded_at);
+        ar(cdc_.decoded_until);
+        ar(cdc_.sending);
+        ar(cdc_.moved_to);
+        ar(cdc_.low_byte_next);
+        ar(cdc_.address_low);
+        ar(cdc_.line);
         ar(cdc_.ram);
 
         ar(stamp_.running);
@@ -305,6 +311,9 @@ class SegaCd {
 
     // $A12001: reset and bus request for the sub CPU.
     void write_sub_control(std::uint8_t value) noexcept;
+    // The sub-side registers whose power-on value is not zero; at power-on
+    // and when the sub CPU resets its peripherals.
+    void sub_register_defaults() noexcept;
     // $A12003 from the main side and $FF8003 from the sub side: who has Word
     // RAM, and in which layout.
     void main_write_memory_mode(std::uint8_t value) noexcept;
@@ -374,17 +383,16 @@ class SegaCd {
     // The block the data decoder is being given (see cdc_decode_block).
     [[nodiscard]] int drive_sector() const noexcept { return drive_.sector; }
 
-    // --- CD data controller (LC8951) ---------------------------------------------
-    void cdc_reset() noexcept;
-    void cdc_register_write(std::uint8_t value) noexcept;
+    // --- the data decoder, LC8951, and its transfers (segacd_lc8951.cpp) -------
+    void cdc_reset() noexcept;                         // the chip's registers; not its RAM
+    void cdc_register_write(std::uint8_t value) noexcept;  // $FF8007, register $FF8005
     [[nodiscard]] std::uint8_t cdc_register_read() noexcept;
-    [[nodiscard]] std::uint16_t cdc_host_read(bool main_side) noexcept;
-    void cdc_start_transfer() noexcept;
-    void cdc_run_dma(std::uint64_t now) noexcept;
-    void cdc_finish_transfer() noexcept;
-    void cdc_decode_block(std::uint32_t header) noexcept;
-    void cdc_update_decoder_window() noexcept;
-    void cdc_raise_if_edge(std::uint8_t previous_irq) noexcept;
+    [[nodiscard]] std::uint16_t cdc_host_read(bool main_side) noexcept;  // $A12008 / $FF8008
+    void cdc_mode_written() noexcept;                  // after a write to $FF8004
+    void cdc_catch_up() noexcept;                      // move every byte due by now_
+    void cdc_decode_block(std::uint32_t header) noexcept;  // BCD minute, second, frame, mode
+    void cdc_settle() noexcept;                        // let DECI lapse when its time is up
+    void cdc_update_line() noexcept;                   // the interrupt output; level 5 on a rise
 
     // --- stamp renderer: the graphics chip (segacd_stamp.cpp) -------------------
     void stamp_reset() noexcept;
@@ -431,6 +439,13 @@ class SegaCd {
     // 1M mode: the main CPU asked for the banks to be swapped (wrote DMNA);
     // the swap happens when the sub CPU next writes RET.
     bool dmna_pending_ = false;
+    // A sub-CPU write to the memory mode register waiting for the end of its
+    // instruction (see queue_sub_memory_mode in segacd.cpp). Never left set
+    // between calls to advance, so not saved.
+    bool sub_mode_queued_ = false;
+    std::uint8_t sub_mode_value_ = 0;
+    void queue_sub_memory_mode(std::uint8_t value) noexcept;
+    void apply_sub_memory_mode() noexcept;
     // The sub CPU is stopped mid-instruction on Word RAM it does not own.
     // See sub_word_ram_locked in segacd.cpp.
     bool sub_word_ram_wait_ = false;
@@ -466,27 +481,28 @@ class SegaCd {
     } drive_;
     std::uint16_t fader_ = 0x400;       // CD audio volume ($34), 0x400 = full
 
-    // Data controller state.
+    // The data decoder and the transfer it is making (segacd_lc8951.cpp).
     struct Cdc {
-        std::uint8_t ifstat = 0xFF;
-        std::uint8_t ifctrl = 0;
-        std::uint16_t dbc = 0;   // data byte counter
-        std::uint16_t dac = 0;   // data address counter
-        std::uint16_t pt = 0;    // block pointer
-        std::uint16_t wa = 0;    // write address
-        std::array<std::uint8_t, 2> ctrl{};
-        std::array<std::array<std::uint8_t, 4>, 2> head{};
-        std::array<std::uint8_t, 4> stat{};
-        std::uint8_t irq = 0;    // which of DTEI/DECI is driving /INT
-        // Transfer destination while a DMA runs (the $04 DD value, 0 = none),
-        // and a DMA waiting because the other CPU holds its target memory.
-        std::uint8_t dma = 0;
-        std::uint8_t halted_dma = 0;
-        std::uint64_t dma_clock = 0;
-        std::uint64_t decoder_until = 0;
-        // 16KB of buffer RAM, plus one block of slack so a sector written at
-        // the very end can run over and be folded back to the start.
-        std::vector<std::uint8_t> ram = std::vector<std::uint8_t>(0x4000 + 2352, 0);
+        std::uint8_t ifctrl = 0;             // which interrupts; data/status output on
+        std::uint8_t ifstat = 0xFF;          // its flags, every one active LOW
+        std::uint8_t ctrl0 = 0;              // decoder on, buffer writes on, ...
+        std::uint8_t ctrl1 = 0;              // mode/form asked for, sub-header reads
+        std::uint16_t count = 0;             // DBC: bytes still to move, less one (12 bits)
+        std::uint16_t from = 0;              // DAC: where in the buffer the next comes from
+        std::uint16_t write_at = 0;          // WA: where the next block goes
+        std::uint16_t block_at = 0;          // PT: the last block's header
+        std::array<std::uint8_t, 4> header{};     // of the last block, BCD
+        std::array<std::uint8_t, 4> subheader{};  // of the last block, Mode 2 only
+        std::array<std::uint8_t, 4> stat{0, 0, 0, 0x80};
+        bool decoding = false;               // a block is being decoded: DECI at decoded_at
+        std::uint64_t decoded_at = 0;
+        std::uint64_t decoded_until = 0;     // DECI lapses here (the next block's sync)
+        bool sending = false;                // a transfer is under way
+        std::uint64_t moved_to = 0;          // the cycle it has been carried up to
+        bool low_byte_next = false;          // the next byte is a word's low half
+        std::uint8_t address_low = 0;        // DMA address bits 0-2 ($FF800A holds 3-18)
+        bool line = false;                   // the chip's interrupt output, last seen
+        std::vector<std::uint8_t> ram = std::vector<std::uint8_t>(0x4000, 0);  // 16KB buffer
     } cdc_;
 
     // The stamp renderer's job in progress (see segacd_stamp.cpp). Addresses

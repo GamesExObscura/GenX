@@ -15,42 +15,6 @@ namespace {
 // One tick of the timer and of the stopwatch: 384 sub-CPU cycles, 30.72us.
 constexpr std::uint32_t kTimerTick = 384;
 
-// The main CPU's view of Word RAM's "cell image" in 1M mode: $220000-$23FFFF
-// is the main CPU's bank again, rearranged so that consecutive addresses walk
-// down a column of 8x8 cells instead of along a line. A game draws a bitmap
-// into the bank as lines and has the video chip DMA it out of the cell image
-// as ready-made tiles. The layout is the hardware's, taken from Genesis Plus
-// GX's table: four regions of decreasing height, each laid out column-first.
-std::array<std::uint16_t, 0x8000> build_cell_table() {
-    std::array<std::uint16_t, 0x8000> table{};
-    for (std::uint32_t i = 0; i < 0x4000; ++i) {  // 64 x 32 cells
-        table[i] = static_cast<std::uint16_t>(((i & 7) << 8) | (((i >> 8) & 0x3F) << 2) |
-                                              (((i >> 3) & 0x1F) << 11));
-    }
-    for (std::uint32_t i = 0x4000; i < 0x6000; ++i) {  // 64 x 16
-        table[i] = static_cast<std::uint16_t>(((i & 7) << 8) | (((i >> 7) & 0x3F) << 2) |
-                                              (((i >> 3) & 0x0F) << 11));
-    }
-    for (std::uint32_t i = 0x6000; i < 0x7000; ++i) {  // 64 x 8
-        table[i] = static_cast<std::uint16_t>((((i & 7) << 8) | (((i >> 6) & 0x3F) << 2) |
-                                               (((i >> 3) & 0x07) << 11)) | 0x8000);
-    }
-    for (std::uint32_t i = 0x7000; i < 0x7800; ++i) {  // 64 x 4
-        table[i] = static_cast<std::uint16_t>((((i & 7) << 8) | (((i >> 5) & 0x3F) << 2) |
-                                               (((i >> 3) & 0x03) << 11)) | 0xC000);
-    }
-    for (std::uint32_t i = 0x7800; i < 0x8000; ++i) {  // 64 x 4
-        table[i] = static_cast<std::uint16_t>((((i & 7) << 8) | (((i >> 5) & 0x3F) << 2) |
-                                               (((i >> 3) & 0x03) << 11)) | 0xE000);
-    }
-    return table;
-}
-
-const std::array<std::uint16_t, 0x8000>& cell_table() {
-    static const auto table = build_cell_table();
-    return table;
-}
-
 // A write into the sub CPU's 1M "dot image" is a pair of 4-bit pixels, and
 // the priority mode decides whether a new pixel may replace an old one.
 std::uint8_t apply_priority(int mode, std::uint8_t previous, std::uint8_t incoming) noexcept {
@@ -256,15 +220,41 @@ void SegaCd::sanitize_loaded() noexcept {
     if (stamp_.reached > now_) stamp_.reached = now_;
     // The PCM clock is caught up to now_ at the end of every frame, so a real
     // state never has it more than a frame apart; anything further would make
-    // the next catch-up generate samples for ever. (The CDC DMA clock is NOT
-    // bounded here: it legitimately sits far behind while idle, and its
-    // catch-up is capped by the byte counter, so it cannot spin.)
+    // the next catch-up generate samples for ever.
     constexpr std::uint64_t kWindow = 50'000'000;
     const std::uint64_t pcm_distance = pcm_.clock > now_ ? pcm_.clock - now_ : now_ - pcm_.clock;
     if (pcm_distance > kWindow) pcm_.clock = now_;
     // The resampler's position within the next frame's samples: a fraction
     // under a couple of samples. Negative or huge, it becomes an index.
     if (!(pcm_resample_phase_ >= 0.0 && pcm_resample_phase_ < 4.0)) pcm_resample_phase_ = 0.0;
+    // The data decoder: a transfer's byte count is 12 bits (it reads FFFF
+    // only once one is over) and the DMA address's low part 3; its transfer
+    // clock may lag now_ (a catch-up moves at most the count) but never leads
+    // it, or the transfer would wait for ever; DECI lasts under a block.
+    if (cdc_.sending) cdc_.count &= 0x0FFF;
+    cdc_.address_low &= 0x07;
+    if (cdc_.moved_to > now_) cdc_.moved_to = now_;
+    if (cdc_.decoded_until > now_ + 200'000) cdc_.decoded_until = now_;
+    if (cdc_.decoded_at > now_ + 200'000) cdc_.decoded_at = now_;
+}
+
+// The sub side's registers that do not power on as zero.
+void SegaCd::sub_register_defaults() noexcept {
+    // Nothing has been transferred yet: the data decoder's host data word and
+    // the DMA address read as all ones.
+    regs_[0x08 >> 1] = 0xFFFF;
+    regs_[0x0A >> 1] = 0xFFFF;
+    // The drive's music is muted until it plays some (BlastEm: the mute flag
+    // is set at start).
+    regs_[0x36 >> 1] = 0x0100;
+    // The drive has said nothing: its status is ten zero nibbles, but the
+    // last one is the checksum of the other nine, which for zeros is F - so
+    // a status read before the drive speaks still checks out.
+    regs_[0x40 >> 1] = 0x000F;
+    // And no command has been written: the command words read as all ones.
+    for (std::uint32_t at = 0x42; at <= 0x4A; at += 2) {
+        regs_[at >> 1] = 0xFFFF;
+    }
 }
 
 void SegaCd::reset(bool power_on) {
@@ -272,6 +262,7 @@ void SegaCd::reset(bool power_on) {
         std::fill(prg_ram_.begin(), prg_ram_.end(), std::uint8_t{0});
         std::fill(word_ram_.begin(), word_ram_.end(), std::uint8_t{0});
         std::fill(wave_ram_.begin(), wave_ram_.end(), std::uint8_t{0});
+        std::fill(cdc_.ram.begin(), cdc_.ram.end(), std::uint8_t{0});
         now_ = 0;
     }
     regs_.fill(0);
@@ -286,17 +277,7 @@ void SegaCd::reset(bool power_on) {
     deferred_.clear();
     budget_ = 0;
 
-    // Sub-side defaults - Genesis Plus GX's reset values, which match what
-    // the BIOS expects to find: the CDC host data and DMA address read as all
-    // ones, the drive status checksum is valid for an all-zero status, and
-    // the command registers are all ones until the BIOS writes one.
-    regs_[0x08 >> 1] = 0xFFFF;
-    regs_[0x0A >> 1] = 0xFFFF;
-    regs_[0x36 >> 1] = 0x0100;
-    regs_[0x40 >> 1] = 0x000F;
-    for (std::uint32_t at = 0x42; at <= 0x4A; at += 2) {
-        regs_[at >> 1] = 0xFFFF;
-    }
+    sub_register_defaults();
     pending_ = 0;
     timer_left_ = 0;
     stopwatch_base_ = now_;
@@ -326,8 +307,36 @@ bool SegaCd::sub_running() const noexcept {
 
 // --- the main CPU's memory ----------------------------------------------------
 
+// THE CELL IMAGE. In 1M mode the main CPU sees its 128KB bank twice: as it
+// is at $200000, and at $220000 re-ordered for the video chip. The bank holds
+// a picture 512 dots wide - 256 bytes a line, 64 cells across - and a video
+// DMA wants it a cell at a time: eight lines of four bytes, then the cell
+// below. So in the cell image, consecutive longwords walk DOWN a column of
+// cells, and the next column follows the bottom of the last.
+//
+// The bank is cut into horizontal strips, each read column by column on its
+// own, so a game can keep pictures of different heights in one bank: a
+// 256-line strip (64KB), a 128-line one (32KB), a 64-line one (16KB) and two
+// of 32 lines (8KB each). Within a strip a cell-image address is the same
+// distance from the strip's start as the picture byte is in the bank.
 std::uint32_t SegaCd::cell_image_offset(std::uint32_t address) const noexcept {
-    return static_cast<std::uint32_t>(cell_table()[(address >> 2) & 0x7FFF]) | (address & 0x10003);
+    address &= 0x1FFFF;
+    std::uint32_t strip = 0;
+    std::uint32_t lines = 256;
+    if (address >= 0x1C000) {
+        strip = address & 0x1E000;  // the two 32-line strips
+        lines = 32;
+    } else if (address >= 0x18000) {
+        strip = 0x18000;
+        lines = 64;
+    } else if (address >= 0x10000) {
+        strip = 0x10000;
+        lines = 128;
+    }
+    const std::uint32_t row = (address - strip) >> 2;  // which four-byte row of a cell, counted down the columns
+    const std::uint32_t line = row % lines;
+    const std::uint32_t column = row / lines;
+    return strip + line * 256 + column * 4 + (address & 3);
 }
 
 std::uint16_t SegaCd::main_read16(std::uint32_t address) noexcept {
@@ -379,7 +388,7 @@ std::uint8_t SegaCd::main_read8(std::uint32_t address) noexcept {
     if ((a & 0x20000) == 0) {
         return word_ram_[bank_offset(main_bank(), a & 0x1FFFF)];
     }
-    return word_ram_[bank_offset(main_bank(), cell_image_offset(a) & 0x1FFFF)];
+    return word_ram_[bank_offset(main_bank(), cell_image_offset(a))];
 }
 
 // A MAIN-CPU REGISTER WRITE LANDS AT THE END OF ITS INSTRUCTION.
@@ -461,7 +470,7 @@ void SegaCd::main_write8(std::uint32_t address, std::uint8_t value) noexcept {
     if ((a & 0x20000) == 0) {
         word_ram_[bank_offset(main_bank(), a & 0x1FFFF)] = value;
     } else {
-        word_ram_[bank_offset(main_bank(), cell_image_offset(a) & 0x1FFFF)] = value;
+        word_ram_[bank_offset(main_bank(), cell_image_offset(a))] = value;
     }
 }
 
@@ -536,7 +545,7 @@ void SegaCd::main_register_write16(std::uint32_t address, std::uint16_t value) n
             return;
         case 0x08:
             // A write reads the data register too - verified on hardware by
-            // Krikzz's mcd-verificator, per Genesis Plus GX.
+            // Krikzz's mcd-verificator; Genesis Plus GX and BlastEm agree.
             (void)cdc_host_read(true);
             return;
         case 0x0E:
@@ -640,6 +649,30 @@ void SegaCd::main_write_memory_mode(std::uint8_t value) noexcept {
     // Handing Word RAM over releases a sub CPU stopped on it.
     if (!sub_word_ram_locked()) sub_word_ram_wait_ = false;
     log_memory_mode('M', value, before);
+}
+
+// The sub CPU's writes to the memory mode register land when its instruction
+// is over, as the main CPU's do (see main_write16) - a write is the last thing
+// an instruction does on the bus, and a whole sub instruction runs at its
+// start here. The handshake that needs it: Dune's main CPU asks for a 1M bank
+// swap with BCLR #1 (DMNA) and loops until a second BCLR reads DMNA back set,
+// while its sub CPU polls DMNA and writes RET the moment it sees it. The
+// second BCLR's write asks for a swap again, so the sub's RET must come after
+// it - on hardware it does, the sub needing ~55 of its cycles from seeing DMNA
+// to writing RET against the main's ~55 to its second write, plus the time
+// left of the sub's poll. Written at the start of the instruction the RET came
+// 20 cycles early, won about one time in four, and the banks were swapped
+// twice: the main CPU jumped into the empty one and crashed.
+void SegaCd::queue_sub_memory_mode(std::uint8_t value) noexcept {
+    if (sub_mode_queued_) apply_sub_memory_mode();  // two in one instruction: in order
+    sub_mode_queued_ = true;
+    sub_mode_value_ = value;
+}
+
+void SegaCd::apply_sub_memory_mode() noexcept {
+    if (!sub_mode_queued_) return;
+    sub_mode_queued_ = false;
+    sub_write_memory_mode(sub_mode_value_);
 }
 
 void SegaCd::sub_write_memory_mode(std::uint8_t value) noexcept {
@@ -887,20 +920,22 @@ void SegaCd::sub_write8(std::uint32_t address, std::uint8_t value) noexcept {
 // --- the gate array, sub side --------------------------------------------------
 
 namespace {
-// The font generator: a 16-bit bit pattern at $4E and two colours at $4C turn
-// into four 4-bit pixels per word at $50-$57, so text can be drawn into a
-// bitmap without shifting nibbles in software.
-std::uint16_t font_word(std::uint16_t bits_register, std::uint8_t colours, std::uint32_t address) {
-    std::uint8_t bits = static_cast<std::uint8_t>(
-        (bits_register >> (((address & 6) ^ 6) << 1)) << 2);
-    std::uint16_t data = static_cast<std::uint16_t>((colours >> (bits & 4)) & 0x0F);
-    bits = static_cast<std::uint8_t>(bits >> 1);
-    data = static_cast<std::uint16_t>(data | (((colours >> (bits & 4)) << 4) & 0xF0));
-    bits = static_cast<std::uint8_t>(bits >> 1);
-    data = static_cast<std::uint16_t>(data | (((colours >> (bits & 4)) << 8) & 0xF00));
-    bits = static_cast<std::uint8_t>(bits >> 1);
-    data = static_cast<std::uint16_t>(data | (((colours >> (bits & 4)) << 12) & 0xF000));
-    return data;
+// The font generator, for drawing text into a 4-bit bitmap without shifting
+// nibbles in software: sixteen dots of a character's line, one bit each, go
+// in at $4E, and two colours at $4C - the low nibble for a clear bit, the
+// high one for a set bit. They come out as four words of four dots each at
+// $50 (the pattern's top four bits) to $56 (its bottom four), the leftmost
+// dot - the higher bit - in a word's top nibble, as the bitmap stores it.
+std::uint16_t font_word(std::uint16_t pattern, std::uint8_t colours, std::uint32_t address) {
+    const unsigned lowest_bit = 12 - ((address & 6) << 1);  // $50: 12, $52: 8, $54: 4, $56: 0
+    const auto ink = static_cast<std::uint16_t>(colours >> 4);
+    const auto paper = static_cast<std::uint16_t>(colours & 0x0F);
+    std::uint16_t word = 0;
+    for (int dot = 3; dot >= 0; --dot) {
+        const bool set = ((pattern >> (lowest_bit + static_cast<unsigned>(dot))) & 1) != 0;
+        word = static_cast<std::uint16_t>((word << 4) | (set ? ink : paper));
+    }
+    return word;
 }
 }  // namespace
 
@@ -961,15 +996,15 @@ void SegaCd::sub_register_write16(std::uint32_t address, std::uint16_t value) no
             }
             return;
         case 0x02:
-            sub_write_memory_mode(static_cast<std::uint8_t>(value));
+            queue_sub_memory_mode(static_cast<std::uint8_t>(value));
             return;
         case 0x04:
-            // Writing the transfer mode re-arms the destination and zeroes
-            // the DMA address - both verified on hardware (mcd-verificator).
+            // A new destination (EDT and DSR clear with the write) and the
+            // CDC register number in the low byte. What the old destination
+            // was owed is moved first.
+            cdc_catch_up();
             regs_[0x02] = static_cast<std::uint16_t>(value & 0x070F);
-            if (cdc_.dma != 0) cdc_run_dma(now_);
-            cdc_start_transfer();
-            regs_[0x05] = 0;
+            cdc_mode_written();
             return;
         case 0x06:
             cdc_register_write(static_cast<std::uint8_t>(value));
@@ -1059,19 +1094,15 @@ void SegaCd::sub_register_write8(std::uint32_t address, std::uint8_t value) noex
             return;
         case 0x01:
             if ((value & 0x01) == 0) {
-                // The sub CPU resetting its own peripherals. The command and
-                // status words survive - see msu-md-sample.bin, per Genesis
-                // Plus GX - but everything from the timer up is cleared.
+                // The sub CPU resetting its own peripherals: the data
+                // decoder's side, the stopwatch, and everything from the
+                // timer up go back to their power-on values, but the words
+                // the two CPUs pass each other ($10-$2F) keep what they hold
+                // - MSU-MD drivers count on that.
                 regs_[0x02] = 0;
                 regs_[0x06] = 0;
                 std::fill(regs_.begin() + (0x30 >> 1), regs_.end(), std::uint16_t{0});
-                regs_[0x08 >> 1] = 0xFFFF;
-                regs_[0x0A >> 1] = 0xFFFF;
-                regs_[0x36 >> 1] = 0x0100;
-                regs_[0x40 >> 1] = 0x000F;
-                for (std::uint32_t at = 0x42; at <= 0x4A; at += 2) {
-                    regs_[at >> 1] = 0xFFFF;
-                }
+                sub_register_defaults();
                 pending_ = 0;
                 timer_left_ = 0;
                 stopwatch_base_ = now_;
@@ -1086,13 +1117,12 @@ void SegaCd::sub_register_write8(std::uint32_t address, std::uint8_t value) noex
         case 0x02:
         case 0x03:
             // The byte lane is ignored (mcd-verificator).
-            sub_write_memory_mode(value);
+            queue_sub_memory_mode(value);
             return;
         case 0x04:
+            cdc_catch_up();
             set_hi(0x02, static_cast<std::uint8_t>(value & 0x07));
-            if (cdc_.dma != 0) cdc_run_dma(now_);
-            cdc_start_transfer();
-            regs_[0x05] = 0;
+            cdc_mode_written();
             return;
         case 0x05:
             set_lo(0x02, static_cast<std::uint8_t>(value & 0x0F));
@@ -1193,6 +1223,7 @@ void SegaCd::advance(std::uint32_t main_cycles, std::uint32_t main_clock_hz) noe
             const auto before = sub_.registers();
             const auto result = sub_.step();
             if (sub_word_ram_wait_) {
+                sub_mode_queued_ = false;  // the instruction runs again
                 sub_.mutable_registers() = before;
                 spent = result.cycles != 0 ? result.cycles : 4;
                 clock(spent);
@@ -1262,11 +1293,15 @@ void SegaCd::advance(std::uint32_t main_cycles, std::uint32_t main_clock_hz) noe
         }
         clock(spent);
         budget_ -= static_cast<std::int64_t>(spent) * main_clock_hz;
+        // A sub instruction over before the main CPU's: its write lands now.
+        if (budget_ > 0) apply_sub_memory_mode();
     }
-    // The instruction is over: what the main CPU wrote lands now.
+    // The instruction is over: what the main CPU wrote lands now, and then
+    // what a sub instruction that ran past it wrote.
     if (!deferred_.empty()) {
         flush_main_writes();
     }
+    apply_sub_memory_mode();
 }
 
 void SegaCd::clock(std::uint32_t cycles) noexcept {
@@ -1297,8 +1332,12 @@ void SegaCd::clock(std::uint32_t cycles) noexcept {
         }
     }
 
-    if (cdc_.dma != 0) {
-        cdc_run_dma(now_);
+    if (cdc_.sending) {
+        cdc_catch_up();
+    }
+    // DECI comes and goes on its own clock, interrupt and all.
+    if (cdc_.decoding || (cdc_.ifstat & 0x20) == 0) {
+        cdc_settle();
     }
     if (stamp_running()) {
         stamp_run();
@@ -1434,17 +1473,15 @@ std::string SegaCd::describe() const {
     for (int level = 1; level <= 6; ++level) {
         out << " L" << level << "=" << sub_interrupts_[static_cast<std::size_t>(level)];
     }
-    // The decoder's own registers, in the same order the GPGX oracle host
-    // prints them, so a "the game stopped taking sectors" can be compared
-    // side by side.
+    // The decoder's registers, for "the game stopped taking sectors".
     {
         char line[224];
         std::snprintf(line, sizeof(line),
                       "; cdc ifstat=%02X ifctrl=%02X ctrl=%02X%02X stat=%02X%02X%02X%02X "
                       "dbc=%04X dac=%04X pt=%04X wa=%04X irq=%02X",
-                      cdc_.ifstat, cdc_.ifctrl, cdc_.ctrl[0], cdc_.ctrl[1], cdc_.stat[0],
-                      cdc_.stat[1], cdc_.stat[2], cdc_.stat[3], cdc_.dbc, cdc_.dac, cdc_.pt,
-                      cdc_.wa, cdc_.irq);
+                      cdc_.ifstat, cdc_.ifctrl, cdc_.ctrl0, cdc_.ctrl1, cdc_.stat[0], cdc_.stat[1],
+                      cdc_.stat[2], cdc_.stat[3], cdc_.count, cdc_.from, cdc_.block_at, cdc_.write_at,
+                      cdc_.line ? 1 : 0);
         out << line;
     }
     return out.str();

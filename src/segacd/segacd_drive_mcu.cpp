@@ -11,7 +11,7 @@
 // checksum: the low four bits of the complement of the sum of the other nine.
 //
 // While it PLAYS, one block passes under the head every tick: a data block
-// goes to the data controller (segacd_cdc.cpp) with its header, an audio
+// goes to the data controller (segacd_lc8951.cpp) with its header, an audio
 // block to the speakers through the fader ($FF8034). A READ is a seek and
 // then play; a SEEK is a seek and then pause.
 //

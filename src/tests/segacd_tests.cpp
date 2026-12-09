@@ -207,6 +207,55 @@ void test_one_meg_banks_interleave() {
     check_eq(cd.word_ram()[0], 0xAA, "and nothing was moved to get there");
 }
 
+void test_cell_image() {
+    std::printf("the 1M cell image walks down columns of cells, strip by strip\n");
+    SegaCd cd;
+    Program body;
+    body.move_b(0x05, 0xFF8003).spin();  // 1M, the main CPU has bank 1
+    boot_sub(cd, body);
+    run_for(cd, 0.0005);
+    // Each pair: a cell-image address and the picture byte it is, in a
+    // bank 512 dots (256 bytes) wide.
+    const std::uint32_t pairs[][2] = {
+        {0x220000, 0x200000},  // the top-left cell's first line
+        {0x220004, 0x200100},  // its second line, one picture line down
+        {0x22001C, 0x200700},  // its last line
+        {0x220020, 0x200800},  // the cell below it
+        {0x220400, 0x200004},  // after 256 lines: the next column, top
+        {0x230000, 0x210000},  // the 128-line strip
+        {0x230200, 0x210004},  // after 128 lines: its next column
+        {0x238000, 0x218000},  // the 64-line strip
+        {0x238100, 0x218004},
+        {0x23C080, 0x21C004},  // the first 32-line strip, second column
+        {0x23E004, 0x21E100},  // the second 32-line strip, second line
+        {0x23FFFC, 0x21FFFC},  // the very last longword is the last byte's
+    };
+    std::uint16_t mark = 0x1000;
+    for (const auto& pair : pairs) {
+        cd.main_write16(pair[0] + 2, ++mark);
+        check_eq(cd.main_read16(pair[1] + 2), mark, "a cell-image word lands on its picture word");
+    }
+}
+
+void test_font_generator() {
+    std::printf("the font generator turns a bit pattern into 4-bit dots\n");
+    SegaCd cd;
+    Program body;
+    body.move_w(0x00A5, 0xFF804C)    // ink A for set bits, paper 5 for clear
+        .move_w(0x8C01, 0xFF804E)    // 1000 1100 0000 0001
+        .copy_w(0xFF8050, 0xFF8020)
+        .copy_w(0xFF8052, 0xFF8022)
+        .copy_w(0xFF8054, 0xFF8024)
+        .copy_w(0xFF8056, 0xFF8026)
+        .spin();
+    boot_sub(cd, body);
+    run_for(cd, 0.001);
+    check_eq(cd.main_read16(0xA12020), 0xA555, "the top four bits, leftmost dot in the top nibble");
+    check_eq(cd.main_read16(0xA12022), 0xAA55, "the next four");
+    check_eq(cd.main_read16(0xA12024), 0x5555, "all clear: paper");
+    check_eq(cd.main_read16(0xA12026), 0x555A, "the bottom four");
+}
+
 void test_level2_from_the_main_cpu() {
     std::printf("the main CPU interrupts the sub CPU at level 2, and IFL2 clears when taken\n");
     SegaCd cd;
@@ -698,6 +747,8 @@ int main() {
     test_communication_registers();
     test_word_ram_handover();
     test_one_meg_banks_interleave();
+    test_cell_image();
+    test_font_generator();
     test_level2_from_the_main_cpu();
     test_timer_interrupt();
     test_drive_reports_no_disc();

@@ -42,7 +42,7 @@ add_library(mercury
     src/segacd/bios.cpp
     src/segacd/disc.cpp
     src/segacd/segacd.cpp
-    src/segacd/segacd_cdc.cpp
+    src/segacd/segacd_lc8951.cpp
     src/segacd/segacd_drive_mcu.cpp
     src/segacd/segacd_stamp.cpp
     src/segacd/segacd_rf5c164.cpp

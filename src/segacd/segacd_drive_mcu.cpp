@@ -49,8 +49,14 @@
 //     would only leave a game waiting for ever, and the gate array clears
 //     the last command word (nibbles 8 and 9) as it hands the command over,
 //     so the checksum is not there to check (see segacd.cpp, $FF804A).
-//   - a gate-array peripheral reset ($FF8001 bit 0) leaves the drive alone:
-//     it is a separate microcontroller on its own reset line (BlastEm).
+//   - a gate-array peripheral reset ($FF8001 bit 0) starts the drive over as
+//     at power-on (ares; BlastEm leaves it alone). The sub BIOS resets the
+//     peripherals each time it starts, and when a game hands back to it - as
+//     Dracula Unleashed does with START held at its title - it reads the
+//     drive's status once and starts itself again unless that is a drive
+//     just switched on. Left alone, the drive still said "paused in the
+//     middle of the disc", and the BIOS went round its start for ever: a
+//     black screen where the CD player should be.
 // And what GenX's own library needs:
 //   - a seek takes at least 12 ticks (Radical Rex reads the same file over
 //     and over if the drive comes back sooner); further takes longer, by how

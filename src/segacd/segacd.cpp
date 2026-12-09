@@ -1107,8 +1107,11 @@ void SegaCd::sub_register_write8(std::uint32_t address, std::uint8_t value) noex
                 timer_left_ = 0;
                 stopwatch_base_ = now_;
                 update_sub_interrupt();
-                // The drive is not on this reset line (see segacd_drive_mcu.cpp);
-                // it rewrites the status words just cleared at its next tick.
+                // The drive starts over too, as at power-on: silent until the
+                // next command, then reading the table of contents again (see
+                // segacd_drive_mcu.cpp - the sub BIOS needs it).
+                drive_ = Drive{};
+                drive_power();
                 cdc_reset();
                 stamp_reset();
                 pcm_reset();

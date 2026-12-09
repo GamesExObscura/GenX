@@ -1,5 +1,26 @@
 # Changelog
 
+## v1.1.8 (2026-12-09)
+
+### Changed
+
+- **The Sega CD hardware is GenX's own.** The models of the Sega CD's
+  graphics chip, PCM sound chip, CD drive and data controller came from
+  Genesis Plus GX. They are now GenX's own, written from how the hardware
+  behaves; BlastEm and ares were read as references for that, including
+  timings measured on real consoles. Every disc in the test library starts
+  and plays as it did in 1.1.7, with every Sega CD BIOS tested, and so do
+  the Sega CD 32X discs. Some load a moment sooner or later than before.
+- **Sega CD save states from 1.1.7 and earlier can't be loaded.** The new
+  hardware models keep different state, so GenX turns an older Sega CD save
+  state away with a message rather than load it wrongly. Saves made inside
+  games (the Sega CD's backup RAM) are not affected, and neither are save
+  states of cartridge games.
+- **Credits.** The README now names Gearsystem, whose Game Gear link cable
+  code GenX's follows, and MAME, and says that the lists of games needing a
+  particular region, video timing, mapper or controller come from Genesis
+  Plus GX.
+
 ## v1.1.7 (2026-12-06)
 
 ### Added

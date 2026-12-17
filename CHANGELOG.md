@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.1.9 (unreleased)
+
+### Fixed
+
+- **Soul Blade (Taiwan)** (issue #53) froze on "FIGHT!" at the start of the
+  first round. The cartridge has a protection chip that the game checks while
+  setting up the fight; with no answer, the game took a wrong turn and stopped.
+  GenX now gives the chip's answers for this cartridge, and the fights play.
+
 ## v1.1.8 (2026-12-09)
 
 ### Changed

@@ -37,12 +37,21 @@ struct ProtectedCart {
     std::array<std::pair<std::uint32_t, std::uint16_t>, 4> reads;
     std::size_t count;
 };
-constexpr std::array<ProtectedCart, 1> kProtectedCarts{{
+constexpr std::array<ProtectedCart, 2> kProtectedCarts{{
     // Rockman X3 (Taiwan) (Unl). At $0C8AE6 it builds $A13000 in a register,
     // reads the word there twice and keeps the low nibble; anything but $C
     // prints "DECODE ERROR" and jumps into RAM it never filled. With $C it
     // decodes its program into RAM and starts.
     {0x9D0E, 0x200000, {{{0xA13000, 0x000C}}}, 1},
+    // Soul Blade (Taiwan) (Unl), issue #53. It keeps a pointer to $400000
+    // (from $02A99C, at $FF064C) and checks bytes there twice:
+    //   $028B52: byte 6 must be $F0 or byte 2 $98, else $FFFC goes to
+    //            $FF0434 - copied at the round start to $FF9C00 and used as a
+    //            table index ($09E6F0), which reads a garbage pointer and
+    //            dies in an address error ("FIGHT!" never goes away);
+    //   $028446: byte 4 must be $AA or $C9.
+    // Byte reads, so each answer is the word's high byte.
+    {0x0C5B, 0x400000, {{{0x400002, 0x9800}, {0x400004, 0xC900}, {0x400006, 0xF000}}}, 3},
 }};
 
 // The 32X's SH-2s run at 23.01MHz against the 68000's 7.67MHz, which is three

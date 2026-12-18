@@ -28,7 +28,10 @@ constexpr std::uint32_t kMagic = 0x584E4547;  // "GENX"
 // door instead.
 // 3: an input carries a light gun's aim beside the buttons (PlayerInput), and
 // the greeting carries the host's choice of what is plugged into each seat.
-constexpr std::uint32_t kProtocolVersion = 3;
+// 4: the Mega Drive state is version 12 (Genesis::kStateVersion) - one byte
+// longer, so the drift check, which hashes the whole state, would see a
+// version 3 end disagree on every frame. Refused at the door instead.
+constexpr std::uint32_t kProtocolVersion = 4;
 constexpr std::size_t kKeyBytes = 32;   // AES-256
 constexpr std::size_t kNonceBytes = 12;
 constexpr std::size_t kTagBytes = 16;

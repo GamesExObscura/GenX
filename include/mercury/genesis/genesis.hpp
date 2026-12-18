@@ -333,7 +333,10 @@ private:
     // drive and data decoder keep different state from the versions before,
     // so a Sega CD state older than 11 is refused (kOldestCdVersion) rather
     // than read with every field out of place. Cartridge states are unchanged.
-    static constexpr std::uint32_t kStateVersion = 11;
+    //
+    // Version 12 appends the game a reset multicart is on (issue #61). Older
+    // states load with the first game, which is the only one they could hold.
+    static constexpr std::uint32_t kStateVersion = 12;
     static constexpr std::uint32_t kOldestCdVersion = 11;
     static constexpr std::uint8_t kMediaCd = 0x01;
     static constexpr std::uint8_t kMedia32x = 0x02;
@@ -408,6 +411,11 @@ private:
             vdp_.visit_address_latch(ar);
         } else if constexpr (Archive::loading()) {
             vdp_.derive_address_latch();
+        }
+        if (version >= 12) {
+            ar(multicart_game_);
+        } else if constexpr (Archive::loading()) {
+            multicart_game_ = 0;
         }
         if constexpr (Archive::loading()) {
             sanitize_loaded();
@@ -529,6 +537,12 @@ private:
     // kProtectedCarts. Zero, and never written, on every other board.
     bool or_bank_board_ = false;
     std::uint8_t or_bank_ = 0;
+    // A multicart that changes game on the RESET button (issue #61): its games
+    // as (offset, size), how many (0 for every other cartridge), and the one
+    // it is on - which IS saved, since a state can be taken in any of them.
+    std::array<std::pair<std::uint32_t, std::uint32_t>, 4> multicart_games_{};
+    std::uint8_t multicart_count_ = 0;
+    std::uint8_t multicart_game_ = 0;
     bool realtec_board_ = false;
     bool realtec_boot_ = false;
     // $400000, $402000 and $404000, as last written.

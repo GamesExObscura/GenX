@@ -106,6 +106,31 @@ constexpr std::array<ProtectedCart, 6> kProtectedCarts{{
     {0x0000, 0x6FF8, 0x100000, {}, 0, true},
 }};
 
+// MULTICARTS THAT CHANGE GAME ON RESET (issue #61). No menu, and nothing in
+// the program writes a register: the image holds several whole games, each
+// built to run from address 0, and the cartridge's own logic moves on to the
+// next one each time the console's RESET button is pressed. A power cycle
+// starts over at the first. Not confirmed on a real cartridge - the image is
+// the evidence: the first game boots, it is patched only where it checks its
+// checksum and region, and the others can only run if something outside the
+// program maps them to 0. Each game is (offset, size); a game's addresses
+// repeat across its size, which has to be a power of two. Matched like
+// kProtectedCarts. MERCURY_NO_MULTICART=1 maps the image flat, for an A/B.
+struct ResetMulticart {
+    std::uint16_t header_checksum;
+    std::uint16_t computed_checksum;
+    std::uint32_t size;
+    std::array<std::pair<std::uint32_t, std::uint32_t>, 4> games;
+    std::uint8_t count;
+};
+constexpr std::array<ResetMulticart, 1> kResetMulticarts{{
+    // 3-in-1 Flashback - World Champ. Soccer - Tecmo World Cup 92 [p1]:
+    // Flashback (USA) at 0, the header's; World Championship Soccer at
+    // $180000 and Tecmo World Cup '92 (Japan) at $1C0000, 256KB each.
+    {0x7D68, 0x8B36, 0x200000,
+     {{{0x000000, 0x200000}, {0x180000, 0x040000}, {0x1C0000, 0x040000}}}, 3},
+}};
+
 // The 32X's SH-2s run at 23.01MHz against the 68000's 7.67MHz, which is three
 // to one almost exactly.
 constexpr std::int64_t kSh2CyclesPer68k = 3;
@@ -239,6 +264,14 @@ void Genesis::reset_internal(bool power_on) noexcept {
     realtec_base_ = 0;
     realtec_blocks_ = 0;
     or_bank_ = 0;
+    // A reset multicart (kResetMulticarts) moves on to its next game on the
+    // RESET button and back to its first on a power cycle - here, before the
+    // 68000 fetches its vectors below, so it starts in the new game.
+    if (power_on || multicart_count_ == 0) {
+        multicart_game_ = 0;
+    } else {
+        multicart_game_ = static_cast<std::uint8_t>((multicart_game_ + 1) % multicart_count_);
+    }
     sram_enabled_ = cartridge_.header().has_sram;
     hidden_sram_active_ = false;
     eeprom_.reset();
@@ -404,6 +437,8 @@ Genesis::LoadResult Genesis::load_cd(const std::filesystem::path& disc,
     protection_count_ = 0;
     or_bank_board_ = false;
     or_bank_ = 0;
+    multicart_count_ = 0;
+    multicart_game_ = 0;
     // The 68000's timing comes from the disc rather than a quirk table - see
     // disc_charges_ea_time - and reset() below is what applies it.
     // THE 32X IS STILL PLUGGED IN, and a few discs are "Sega CD 32X" titles
@@ -630,6 +665,19 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
             }
         }
     }
+    // A multicart that changes game on RESET (kResetMulticarts).
+    multicart_count_ = 0;
+    multicart_game_ = 0;
+    if (const char* e = std::getenv("MERCURY_NO_MULTICART"); e == nullptr || e[0] == '0') {
+        for (const auto& cart : kResetMulticarts) {
+            if (cartridge_.header().checksum == cart.header_checksum &&
+                cartridge_.rom().size() == cart.size &&
+                cartridge_.compute_checksum() == cart.computed_checksum) {
+                multicart_games_ = cart.games;
+                multicart_count_ = cart.count;
+            }
+        }
+    }
     apply_cartridge_region();
     // The adapter's own firmware, if it is on disk near the cartridge. Found
     // before the reset so the processors come out of it into real code rather
@@ -678,6 +726,12 @@ void Genesis::log_traced_read(std::uint32_t address) const noexcept {
 }
 
 std::uint32_t Genesis::map_rom(std::uint32_t address) const noexcept {
+    // A reset multicart's later games (kResetMulticarts); the first is the
+    // plain map below.
+    if (multicart_game_ != 0) {
+        const auto& game = multicart_games_[multicart_game_];
+        return game.first + (address & (game.second - 1));
+    }
     if (realtec_board_) {
         const auto size = static_cast<std::uint32_t>(cartridge_.rom().size());
         if (realtec_boot_) {
@@ -2262,6 +2316,10 @@ void Genesis::sanitize_loaded() noexcept {
     // The OR bank register is not in a state (see kProtectedCarts): a loaded
     // machine has it clear, as it is at every point but inside one routine.
     or_bank_ = 0;
+    // Only a game the cartridge has; zero for every other cartridge.
+    if (multicart_game_ >= multicart_count_) {
+        multicart_game_ = 0;
+    }
     z80_bank_ &= 0x1FF;
     // Cycle debts stay within one instruction's worth between steps; a huge
     // one runs the Z80, the PSG or the DSP for billions of steps in one go.

@@ -27,6 +27,18 @@
   screen and then waits for the development hardware it was made to talk
   to over the console's third (EXT) port, as on a real console with nothing
   plugged in there.
+- **3-in-1 Flashback - World Champ. Soccer - Tecmo World Cup 92** (issue
+  #61) only ever started Flashback. The cartridge has no menu: the console's
+  RESET button moves it on to the next game - Flashback, World Championship
+  Soccer, Tecmo World Cup '92, then Flashback again - and turning the power
+  off and on starts over at Flashback. In GenX that is Emulation > Soft Reset
+  (Ctrl+R) for the next game and Hard Reset (Ctrl+Shift+R) for Flashback.
+  This is worked out from the cartridge image, not checked on a real one.
+
+### Changed
+
+- **Save states are version 12**, which adds the game a multicart is on.
+  Older states still load. Netplay needs both players on this version.
 
 ## v1.1.8 (2026-12-09)
 

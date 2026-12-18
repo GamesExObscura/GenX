@@ -30,6 +30,28 @@
 
 namespace {
 
+// MERCURY_RESET_AT=<frame>,<frame>,...: the console's RESET button (a soft
+// reset) just before each of those frames, in the picture loop and in
+// --state-check - for games that wait on it, and for a multicart that changes
+// game on it (issue #61).
+bool reset_pressed_at(int frame) {
+    static const std::vector<int> frames = [] {
+        std::vector<int> list;
+        if (const char* e = std::getenv("MERCURY_RESET_AT"); e != nullptr) {
+            const char* cursor = e;
+            while (*cursor != '\0') {
+                char* end = nullptr;
+                const long value = std::strtol(cursor, &end, 10);
+                if (end == cursor) break;
+                list.push_back(static_cast<int>(value));
+                cursor = (*end == ',') ? end + 1 : end;
+            }
+        }
+        return list;
+    }();
+    return std::find(frames.begin(), frames.end(), frame) != frames.end();
+}
+
 // A cartridge, or a Sega CD disc image. Discs are told apart by extension -
 // .cue, .iso, .chd - or, for a .bin, by being a raw or cooked CD sector rather
 // than a cartridge. "segacd" alone boots the BIOS with no disc.
@@ -2882,6 +2904,9 @@ int run_state_check(const std::filesystem::path& rom, int save_at, int distance,
         return hash;
     };
     const auto drive = [&](mercury::genesis::Genesis& machine, int frame) {
+        if (reset_pressed_at(frame)) {
+            machine.soft_reset();
+        }
         if (!auto_input) return;
         using mercury::genesis::Button;
         const int phase = frame % 120;
@@ -3344,6 +3369,10 @@ int main(int argc, char** argv) {
                     }
                 }
             }
+        }
+        if (reset_pressed_at(static_cast<int>(frame))) {
+            machine.soft_reset();
+            std::printf("RESET pressed before frame %d\n", static_cast<int>(frame));
         }
         // MERCURY_FM_LOG=<path> with MERCURY_FM_LOG_FROM=<frame>: every YM2612
         // register write from that frame on, written out after the run with

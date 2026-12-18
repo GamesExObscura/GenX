@@ -66,7 +66,9 @@ public:
 
 private:
     [[nodiscard]] std::uint32_t reset_vector() const noexcept;
-    [[nodiscard]] bool plausible() const noexcept;
+    // any_start: the last-chance test for a header-less image - the start
+    // address may be anywhere past the two vectors (see load()).
+    [[nodiscard]] bool plausible(bool any_start = false) const noexcept;
     void parse_header() noexcept;
 
     std::vector<std::uint8_t> rom_;

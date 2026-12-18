@@ -173,6 +173,14 @@ bool Cartridge::load(const std::filesystem::path& path, std::string& error) {
         parse_header();
     }
 
+    // Last chance, reached only when every test above has failed: a header-less
+    // image may start below $200 - Sega Art Tool (issue #59) has no header and
+    // starts at $0000C0, in the vector table's unused tail. The stack test
+    // still has to pass. Anything that loaded before never gets here.
+    if (layout_ == RomLayout::linear && plausible(true)) {
+        return true;
+    }
+
     error = "not a recognisable Mega Drive image: no SEGA signature at 0x100 and "
             "the reset vector (" + [&] {
                 std::ostringstream out;
@@ -191,21 +199,39 @@ std::uint32_t Cartridge::reset_vector() const noexcept {
     return read_be32(rom_, 0x04);
 }
 
-bool Cartridge::plausible() const noexcept {
+bool Cartridge::plausible(bool any_start) const noexcept {
     if (header_.console.find("SEGA") != std::string::npos) {
         return true;
     }
     // Only 24 address lines leave the 68000, so the top byte of the start
     // address means nothing to the bus ($80000008 starts at $000008). And an
     // image too small for a header can start anywhere after the two vectors;
-    // a full-size one has its header in the way below $200.
+    // a full-size one normally has its header in the way below $200.
     const auto pc = reset_vector() & 0xFFFFFFu;
     const auto sp = read_be32(rom_, 0x00);
-    const std::uint32_t lowest = rom_.size() < 0x200 ? 0x08u : 0x200u;
+    const std::uint32_t lowest = (any_start || rom_.size() < 0x200) ? 0x08u : 0x200u;
     const bool pc_ok = (pc & 1) == 0 && pc >= lowest && pc < rom_.size();
     // The stack lives in work RAM at FF0000-FFFFFF, or occasionally in the
     // mirror at E00000; either way the top byte is set.
     const bool sp_ok = (sp & 1) == 0 && (sp & 0xFF0000) >= 0xE00000;
+    if (!any_start) {
+        return pc_ok && sp_ok;
+    }
+    // The last-chance test also wants the exception vectors - bus error to
+    // line F, $08-$2C - to point at code in the image, as a real program's do
+    // (Sega Art Tool: all $000150). Without it, a CD audio track that opens on
+    // near-silence reads as a cartridge (Panic! tracks 12 and 21: stack
+    // $FEFF0100, start $000100), and the GUI hands any .bin to this loader
+    // before the Game Gear one.
+    for (std::size_t vector = 0x08; vector <= 0x2C; vector += 4) {
+        if (rom_.size() < vector + 4) {
+            return false;
+        }
+        const auto target = read_be32(rom_, vector) & 0xFFFFFFu;
+        if ((target & 1) != 0 || target < 0x08 || target >= rom_.size()) {
+            return false;
+        }
+    }
     return pc_ok && sp_ok;
 }
 

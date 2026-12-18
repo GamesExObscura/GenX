@@ -19,6 +19,14 @@
   protection chip five times (title, player select, every fight), and GenX
   gives those answers. Top Fighter plays its fights, Mulan starts a new game
   and Gunfight reaches its game select and plays.
+- **Sega Art Tool** (issue #59) would not load ("not a recognisable Mega
+  Drive image"). It has no header and starts at $0000C0, where a normal
+  cartridge keeps its header. GenX now accepts such an image when its
+  exception vectors point into it, and only after every usual test has
+  failed, so nothing that loaded before is affected. It shows its title
+  screen and then waits for the development hardware it was made to talk
+  to over the console's third (EXT) port, as on a real console with nothing
+  plugged in there.
 
 ## v1.1.8 (2026-12-09)
 

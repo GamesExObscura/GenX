@@ -11,6 +11,14 @@
 - **Super Bubble Bobble (Taiwan)** (issue #54) never left its first screen.
   It checks two answers from a protection chip before the title; GenX now
   gives them, and the title, player select and game follow.
+- **Top Fighter 2000 MK VIII, Mulan and Gunfight 3 in 1 (Taiwan)** (issues
+  #55, #56, #57) went to a black screen. The three share a cartridge board
+  with a bank register: the game writes a value anywhere from $700000 up,
+  and while it is set, the cartridge serves a different part of the ROM.
+  GenX now has that register for these carts. Top Fighter also checks a
+  protection chip five times (title, player select, every fight), and GenX
+  gives those answers. Top Fighter plays its fights, Mulan starts a new game
+  and Gunfight reaches its game select and plays.
 
 ## v1.1.8 (2026-12-09)
 

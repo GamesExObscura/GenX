@@ -30,19 +30,38 @@ constexpr std::uint32_t kHiddenSramEnd = 0x200001;
 
 // UNLICENSED CARTRIDGES WITH A PROTECTION CHIP (issue #27). Each answers a few
 // reads with fixed values, and the game will not run without them. Matched on
-// the image's own checksum and size - their headers carry no checksum at all.
+// the header's checksum word, the image's own checksum and the size. Most of
+// these headers carry no checksum (0); Top Fighter's "checksum" is code that
+// happens to sit there, which is just as good a fingerprint.
+//
+// THE "OR" BANK REGISTER (issues #55-#57). Some of these boards also have a
+// byte register written anywhere in $700000-$7FFFFF; while it holds V, a
+// cartridge read at A comes from A | (V << 15). Each game copies a stub to
+// RAM, masks interrupts, writes the register, calls one routine through it
+// and writes 0 again:
+//   Mulan        writes 1 at $770077, calls $6000  -> the routine at $E000;
+//   Gunfight     writes 1 at $777777, calls $2000  -> the routine at $A000;
+//   Top Fighter  writes $2A at a random $7xxxxx address (built from the HV
+//                counter | $00704567), calls $067000 -> the routine at
+//                $177000, which nothing in the ROM calls directly.
+// Read flat, each call lands back in the stub (Mulan, Gunfight: the stub
+// recurses until the stack eats RAM) or in data (Top Fighter: an address
+// error, whose handler faults again for ever). The value only ever lives
+// inside that one routine with interrupts masked, so it is not saved.
 struct ProtectedCart {
+    std::uint16_t header_checksum;
     std::uint16_t computed_checksum;
     std::uint32_t size;
-    std::array<std::pair<std::uint32_t, std::uint16_t>, 4> reads;
+    std::array<std::pair<std::uint32_t, std::uint16_t>, 6> reads;
     std::size_t count;
+    bool or_bank_register;
 };
-constexpr std::array<ProtectedCart, 3> kProtectedCarts{{
+constexpr std::array<ProtectedCart, 6> kProtectedCarts{{
     // Rockman X3 (Taiwan) (Unl). At $0C8AE6 it builds $A13000 in a register,
     // reads the word there twice and keeps the low nibble; anything but $C
     // prints "DECODE ERROR" and jumps into RAM it never filled. With $C it
     // decodes its program into RAM and starts.
-    {0x9D0E, 0x200000, {{{0xA13000, 0x000C}}}, 1},
+    {0x0000, 0x9D0E, 0x200000, {{{0xA13000, 0x000C}}}, 1, false},
     // Soul Blade (Taiwan) (Unl), issue #53. It keeps a pointer to $400000
     // (from $02A99C, at $FF064C) and checks bytes there twice:
     //   $028B52: byte 6 must be $F0 or byte 2 $98, else $FFFC goes to
@@ -51,11 +70,40 @@ constexpr std::array<ProtectedCart, 3> kProtectedCarts{{
     //            dies in an address error ("FIGHT!" never goes away);
     //   $028446: byte 4 must be $AA or $C9.
     // Byte reads, so each answer is the word's high byte.
-    {0x0C5B, 0x400000, {{{0x400002, 0x9800}, {0x400004, 0xC900}, {0x400006, 0xF000}}}, 3},
+    {0x0000, 0x0C5B, 0x400000, {{{0x400002, 0x9800}, {0x400004, 0xC900}, {0x400006, 0xF000}}}, 3, false},
     // Super Bubble Bobble (Taiwan) (Unl), issue #54. At $0123E6 it checks
     // byte $400000 for $55 and byte $400002 for $0F; either one wrong sets
     // $FF008E, and the game never leaves its first screen.
-    {0x16CD, 0x100000, {{{0x400000, 0x5500}, {0x400002, 0x0F00}}}, 2},
+    {0x0000, 0x16CD, 0x100000, {{{0x400000, 0x5500}, {0x400002, 0x0F00}}}, 2, false},
+    // Top Fighter 2000 MK VIII (Taiwan) (Unl), issue #55. Five checks, each
+    // two byte writes to the chip and one byte read, with the addresses and
+    // the expected byte in the game's own tables:
+    //   $177186 (title): table pointer at $019022; $A8 to $6BD241, $98 to
+    //     $6BD2D3, $6BD295 must be $50 ($019035, compared at $177264), or
+    //     $FF0850 stays 0 and the first START calls the state table's empty
+    //     entry - a black screen;
+    //   $178C24 (SELECT PLAYER): table $066D60; $7B to $6125B1, $67 to
+    //     $6124D3, $612675 must be $DE, or bit 1 of $FF0601 is set;
+    //   $04DDE8 (every fighter, every frame): table $195C7A; $4A to $689B81,
+    //     $B5 to $6D8B03, $645B45 must be $25 ($04DE30), or the fighter's
+    //     update returns early ($04EFE8);
+    //   $04C8DA (fight set-up): table $1E2390; $45 to $6BB241, $4A to
+    //     $632D23, $6F5345 must be $54, or $04C94E skips the set-up;
+    //   $04CBAE (fight set-up, after $1F79CC): table $024BD8; $87 to $66EA71
+    //     and $67A333, $6A35D5 must be $E1, or bit 0 of $FF0607 is set.
+    // Odd addresses, so each answer is the word's low byte. It also has the
+    // OR bank register (above), used for SELECT PLAYER and the fight set-up
+    // ($067000 under $2A -> $177000, $025000 under $35 -> $1AD000,
+    // $05A000 under $0F -> $07A000).
+    {0x4EB9, 0x5D8B, 0x200000,
+     {{{0x6BD294, 0x0050}, {0x612674, 0x00DE}, {0x645B44, 0x0025}, {0x6F5344, 0x0054}, {0x6A35D4, 0x00E1}}},
+     5, true},
+    // Mulan (Taiwan) (Unl), issue #56: the OR bank register only, used as a
+    // new game starts. Its header word is code, as on Top Fighter.
+    {0x0404, 0x1B40, 0x200000, {}, 0, true},
+    // Gunfight 3 in 1 (Taiwan) (Unl), issue #57: the OR bank register only,
+    // used at power-on.
+    {0x0000, 0x6FF8, 0x100000, {}, 0, true},
 }};
 
 // The 32X's SH-2s run at 23.01MHz against the 68000's 7.67MHz, which is three
@@ -190,6 +238,7 @@ void Genesis::reset_internal(bool power_on) noexcept {
     realtec_regs_ = {};
     realtec_base_ = 0;
     realtec_blocks_ = 0;
+    or_bank_ = 0;
     sram_enabled_ = cartridge_.header().has_sram;
     hidden_sram_active_ = false;
     eeprom_.reset();
@@ -353,6 +402,8 @@ Genesis::LoadResult Genesis::load_cd(const std::filesystem::path& disc,
     t5740_board_ = false;
     realtec_board_ = false;
     protection_count_ = 0;
+    or_bank_board_ = false;
+    or_bank_ = 0;
     // The 68000's timing comes from the disc rather than a quirk table - see
     // disc_charges_ea_time - and reset() below is what applies it.
     // THE 32X IS STILL PLUGGED IN, and a few discs are "Sega CD 32X" titles
@@ -559,16 +610,23 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
         cartridge_.header().checksum == 0 ? cartridge_.compute_checksum() : cartridge_.header().checksum;
     cartridge_pal_ = pal_only || needs_pal_console(cartridge_.header(), computed);
     // A protection chip's fixed answers, for the unlicensed cartridges that
-    // check for one (kProtectedCarts). Their headers carry no checksum, which
-    // is what makes `computed` the image's own sum here. MERCURY_NO_PROTECTION=1
-    // leaves the chip out, for an A/B.
+    // check for one (kProtectedCarts). The image's own sum is worked out only
+    // for a cartridge whose header word and size already match an entry - for
+    // a header with no checksum, `computed` is that sum already.
+    // MERCURY_NO_PROTECTION=1 leaves the chip out, for an A/B.
     protection_count_ = 0;
+    or_bank_board_ = false;
     if (const char* e = std::getenv("MERCURY_NO_PROTECTION"); e == nullptr || e[0] == '0') {
+        const auto header_checksum = cartridge_.header().checksum;
         for (const auto& cart : kProtectedCarts) {
-            if (cartridge_.header().checksum == 0 && computed == cart.computed_checksum &&
-                cartridge_.rom().size() == cart.size) {
+            if (header_checksum != cart.header_checksum || cartridge_.rom().size() != cart.size) {
+                continue;
+            }
+            const std::uint16_t own = header_checksum == 0 ? computed : cartridge_.compute_checksum();
+            if (own == cart.computed_checksum) {
                 protection_reads_ = cart.reads;
                 protection_count_ = cart.count;
+                or_bank_board_ = cart.or_bank_register;
             }
         }
     }
@@ -602,6 +660,23 @@ bool Genesis::serial_eeprom_cart() const noexcept {
            header.sram_start >= kHiddenSramBase && header.sram_start <= 0x20FFFF;
 }
 
+void Genesis::log_traced_read(std::uint32_t address) const noexcept {
+    static const std::pair<std::uint32_t, std::uint32_t> range = [] {
+        const char* e = std::getenv("MERCURY_READ_LOG");
+        if (e == nullptr) return std::pair<std::uint32_t, std::uint32_t>{1, 0};
+        char* end = nullptr;
+        const auto lo = static_cast<std::uint32_t>(std::strtoul(e, &end, 16));
+        const auto hi = (end != nullptr && *end == '-') ? static_cast<std::uint32_t>(std::strtoul(end + 1, nullptr, 16)) : lo;
+        return std::pair<std::uint32_t, std::uint32_t>{lo, hi};
+    }();
+    static int logged = 0;
+    if (address >= range.first && address <= range.second && logged < 300) {
+        ++logged;
+        std::fprintf(stderr, "read %06X pc=%06X frame=%u line=%u\n", address & 0xFFFFFF,
+                     m68k_.registers().pc & 0xFFFFFF, vdp_.frames_elapsed(), vdp_.scanline());
+    }
+}
+
 std::uint32_t Genesis::map_rom(std::uint32_t address) const noexcept {
     if (realtec_board_) {
         const auto size = static_cast<std::uint32_t>(cartridge_.rom().size());
@@ -613,6 +688,10 @@ std::uint32_t Genesis::map_rom(std::uint32_t address) const noexcept {
             const auto block = realtec_base_ + ((address >> 16) % realtec_blocks_);
             return ((block << 16) | (address & 0xFFFFu)) % size;
         }
+    }
+    // The OR bank register (kProtectedCarts) - zero on every other board.
+    if (or_bank_ != 0) {
+        address |= static_cast<std::uint32_t>(or_bank_) << 15;
     }
     return rom_banks_[(address >> 19) & 0x07] | (address & 0x7FFFF);
 }
@@ -791,6 +870,7 @@ std::uint16_t Genesis::read16(std::uint32_t address) noexcept {
                          (address >= 0x300000 && address < 0xA00000) ||
                          (address >= 0xA00000 && address < 0xE00000))) {
         ++read_tally_[address];
+        log_traced_read(address);
     }
     // The SVP cartridge answers above the normal ROM window - DSP DRAM at
     // 0x300000 and its cell-arranged mirrors at 0x390000/0x3A0000 - so this has
@@ -954,6 +1034,13 @@ void Genesis::write16(std::uint32_t address, std::uint16_t value) noexcept {
     // is on the low data lines of a word write.
     if (realtec_board_ && (address & 0xFF0000) == 0x400000) {
         realtec_write(address, static_cast<std::uint8_t>(value));
+        return;
+    }
+    // The OR bank register (kProtectedCarts): anywhere in $700000-$7FFFFF.
+    // Every game writes it a byte at a time; a word's low byte is the one on
+    // the odd address those use.
+    if (or_bank_board_ && (address & 0xF00000) == 0x700000) {
+        or_bank_ = static_cast<std::uint8_t>(value);
         return;
     }
     // An unplugged 32X (a disc - see load_cd): the write goes nowhere, so the
@@ -1180,6 +1267,7 @@ std::uint8_t Genesis::read8(std::uint32_t address) noexcept {
     if (trace_reads_ && ((address >= 0x200000 && address < 0x210000) ||
                          (address >= 0x400000 && address < 0xE00000))) {
         ++read_tally_[address];
+        log_traced_read(address);
     }
     if (!thirtytwox_plugged_ && thirtytwox_detection_address(address)) {
         cd_looked_for_32x_ = true;  // see the word path
@@ -1267,6 +1355,10 @@ void Genesis::write8(std::uint32_t address, std::uint8_t value) noexcept {
     }
     if (realtec_board_ && (address & 0xFF0000) == 0x400000) {
         realtec_write(address, value);  // see the word path
+        return;
+    }
+    if (or_bank_board_ && (address & 0xF00000) == 0x700000) {
+        or_bank_ = value;  // see the word path
         return;
     }
     if (!thirtytwox_plugged_ && thirtytwox_detection_address(address)) {
@@ -2167,6 +2259,9 @@ void Genesis::sanitize_loaded() noexcept {
     if (!realtec_board_) {
         realtec_boot_ = false;
     }
+    // The OR bank register is not in a state (see kProtectedCarts): a loaded
+    // machine has it clear, as it is at every point but inside one routine.
+    or_bank_ = 0;
     z80_bank_ &= 0x1FF;
     // Cycle debts stay within one instruction's worth between steps; a huge
     // one runs the Z80, the PSG or the DSP for billions of steps in one go.

@@ -520,8 +520,15 @@ private:
     // values the chip answers at a few addresses, chosen at load from the
     // image (kProtectedCarts in genesis.cpp). Fixed values, so nothing to save.
     // Empty for every other cartridge.
-    std::array<std::pair<std::uint32_t, std::uint16_t>, 4> protection_reads_{};
+    std::array<std::pair<std::uint32_t, std::uint16_t>, 6> protection_reads_{};
     std::size_t protection_count_ = 0;
+    // THE OR BANK REGISTER on some of those boards (issues #55-#57): a byte
+    // written anywhere in $700000-$7FFFFF; while it holds V, a cartridge read
+    // at A comes from A | (V << 15). Set, used and cleared inside one routine
+    // with interrupts masked, so it is not part of a state - see
+    // kProtectedCarts. Zero, and never written, on every other board.
+    bool or_bank_board_ = false;
+    std::uint8_t or_bank_ = 0;
     bool realtec_board_ = false;
     bool realtec_boot_ = false;
     // $400000, $402000 and $404000, as last written.
@@ -667,6 +674,10 @@ public:
 private:
     bool trace_reads_ = false;
     std::map<std::uint32_t, std::uint64_t> read_tally_{};
+    // With the tally on, MERCURY_READ_LOG=<lo>-<hi> (hex) also prints each
+    // tallied read in that range with the instruction's PC, frame and line
+    // (first 300) - which code reads a protection chip at an address it built.
+    void log_traced_read(std::uint32_t address) const noexcept;
     std::map<std::uint32_t, std::uint64_t> dropped_rom_writes_{};
     std::map<std::uint32_t, std::uint64_t> pc_tally_{};
     std::uint64_t m68k_unimplemented_count_ = 0;

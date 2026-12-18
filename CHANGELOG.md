@@ -8,6 +8,9 @@
   first round. The cartridge has a protection chip that the game checks while
   setting up the fight; with no answer, the game took a wrong turn and stopped.
   GenX now gives the chip's answers for this cartridge, and the fights play.
+- **Super Bubble Bobble (Taiwan)** (issue #54) never left its first screen.
+  It checks two answers from a protection chip before the title; GenX now
+  gives them, and the title, player select and game follow.
 
 ## v1.1.8 (2026-12-09)
 

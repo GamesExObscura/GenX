@@ -37,7 +37,7 @@ struct ProtectedCart {
     std::array<std::pair<std::uint32_t, std::uint16_t>, 4> reads;
     std::size_t count;
 };
-constexpr std::array<ProtectedCart, 2> kProtectedCarts{{
+constexpr std::array<ProtectedCart, 3> kProtectedCarts{{
     // Rockman X3 (Taiwan) (Unl). At $0C8AE6 it builds $A13000 in a register,
     // reads the word there twice and keeps the low nibble; anything but $C
     // prints "DECODE ERROR" and jumps into RAM it never filled. With $C it
@@ -52,6 +52,10 @@ constexpr std::array<ProtectedCart, 2> kProtectedCarts{{
     //   $028446: byte 4 must be $AA or $C9.
     // Byte reads, so each answer is the word's high byte.
     {0x0C5B, 0x400000, {{{0x400002, 0x9800}, {0x400004, 0xC900}, {0x400006, 0xF000}}}, 3},
+    // Super Bubble Bobble (Taiwan) (Unl), issue #54. At $0123E6 it checks
+    // byte $400000 for $55 and byte $400002 for $0F; either one wrong sets
+    // $FF008E, and the game never leaves its first screen.
+    {0x16CD, 0x100000, {{{0x400000, 0x5500}, {0x400002, 0x0F00}}}, 2},
 }};
 
 // The 32X's SH-2s run at 23.01MHz against the 68000's 7.67MHz, which is three

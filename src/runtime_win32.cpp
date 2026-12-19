@@ -3001,7 +3001,10 @@ void apply_pending_resize(RuntimeState& state) {
     // whenever a game changed video mode mid-run. A Gear Link is the same
     // situation: the two halves of the screen are the layout, not a default to
     // be overridden by whatever the cartridge asks for.
-    if (state.fullscreen || gear_link_active()) {
+    // Nor while maximized or minimized (issue #64): sizing a maximized window
+    // leaves it marked maximized at some other size, and the picture is scaled
+    // to whatever the window is anyway. Restoring it goes back to its own size.
+    if (state.fullscreen || gear_link_active() || IsZoomed(hwnd) || IsIconic(hwnd)) {
         InvalidateRect(hwnd, nullptr, TRUE);
         return;
     }
@@ -5443,13 +5446,21 @@ void save_settings(const RuntimeState& state) {
     out << "show_fps=" << (state.show_fps ? 1 : 0) << "\n";
     // The WINDOWED placement, even while fullscreen: it is what the window goes
     // back to, and what the next run should open at.
-    RECT frame = state.windowed_placement.rcNormalPosition;
-    if (!state.fullscreen && state.window != nullptr) {
+    //
+    // ASKED OF THE WINDOW ONLY WHILE THERE IS ONE (issue #64). The last save
+    // runs after the message loop, when the window has been destroyed, and a
+    // destroyed window answers every question with "no": it wrote
+    // window_maximized=0 every time, and the position from the start of the
+    // run. WM_CLOSE keeps the placement for that save - see
+    // remember_window_placement.
+    WINDOWPLACEMENT placement = state.windowed_placement;
+    if (!state.fullscreen && state.window != nullptr && IsWindow(state.window)) {
         WINDOWPLACEMENT now{sizeof(WINDOWPLACEMENT)};
         if (GetWindowPlacement(state.window, &now)) {
-            frame = now.rcNormalPosition;
+            placement = now;
         }
     }
+    const RECT frame = placement.rcNormalPosition;
     if (frame.right > frame.left && frame.bottom > frame.top) {
         out << "window_x=" << frame.left << "\n";
         out << "window_y=" << frame.top << "\n";
@@ -5458,11 +5469,11 @@ void save_settings(const RuntimeState& state) {
     }
     // Maximized is not a position - rcNormalPosition holds where the window
     // would go if restored, so saving that alone reopens a maximized window at
-    // its small size. The show state has to be carried separately.
-    bool maximized = state.windowed_placement.showCmd == SW_SHOWMAXIMIZED;
-    if (!state.fullscreen && state.window != nullptr) {
-        maximized = IsZoomed(state.window) != 0;
-    }
+    // its small size. The show state has to be carried separately. Minimized
+    // from maximized counts as maximized: that is how it comes back.
+    const bool maximized = placement.showCmd == SW_SHOWMAXIMIZED ||
+                           (placement.showCmd == SW_SHOWMINIMIZED &&
+                            (placement.flags & WPF_RESTORETOMAXIMIZED) != 0);
     out << "window_maximized=" << (maximized ? 1 : 0) << "\n";
 
     out << "volume=" << state.volume << "\n";
@@ -6688,7 +6699,8 @@ void resize_for_content(RuntimeState& state) {
     // Same reason as apply_pending_resize: in fullscreen there is no window to
     // size, and doing it anyway leaves fullscreen. Repaint instead so a new
     // cartridge or a new aspect ratio takes effect on the screen it is filling.
-    if (state.fullscreen) {
+    // Maximized or minimized: the same as apply_pending_resize (issue #64).
+    if (state.fullscreen || IsZoomed(state.window) || IsIconic(state.window)) {
         InvalidateRect(state.window, nullptr, TRUE);
         return;
     }
@@ -13607,6 +13619,28 @@ void show_update_result(RuntimeState& state, const UpdateCheck& check) {
     }
 }
 
+// Where the window is and whether it is maximized, kept for the settings file
+// while there is still a window to ask (issue #64): the last save happens
+// after it has been destroyed. Fullscreen already keeps the window it came
+// from; a Gear Link has moved this window to half the screen and kept where
+// it was before, which is the one to come back to.
+void remember_window_placement(RuntimeState& state) {
+    if (state.window == nullptr || state.link_secondary) {
+        return;
+    }
+    if (gear_link_active() && g_gear_link.saved_placement_valid) {
+        state.windowed_placement = g_gear_link.saved_placement;
+        return;
+    }
+    if (state.fullscreen) {
+        return;
+    }
+    WINDOWPLACEMENT now{sizeof(WINDOWPLACEMENT)};
+    if (GetWindowPlacement(state.window, &now)) {
+        state.windowed_placement = now;
+    }
+}
+
 LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     auto* state = reinterpret_cast<RuntimeState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 
@@ -13820,6 +13854,12 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
                 case IDM_VIEW_SCALE_3X:
                 case IDM_VIEW_SCALE_4X:
                     state->view_scale = static_cast<int>(LOWORD(wparam) - IDM_VIEW_SCALE_1X) + 1;
+                    // A size asked for by name: a maximized window comes down
+                    // to it (resize_for_content leaves maximized alone).
+                    if (state->rom_loaded && !state->fullscreen && !gear_link_active() &&
+                        IsZoomed(hwnd)) {
+                        ShowWindow(hwnd, SW_RESTORE);
+                    }
                     resize_for_content(*state);
                     sync_menu_state(*state);
                     save_settings(*state);
@@ -14533,6 +14573,9 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
                 }
                 return 0;
             }
+            if (state != nullptr) {
+                remember_window_placement(*state);
+            }
             break;
         case WM_DESTROY:
             // Only the first window's closing ends the program. The second
@@ -14674,6 +14717,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
         MessageBoxW(nullptr, L"Failed to create the runtime window.", L"GenX",
                     MB_OK | MB_ICONERROR);
         return 1;
+    }
+    // The saved rectangle came from GetWindowPlacement, which gives workspace
+    // coordinates; CreateWindowEx above took them as screen ones. The two
+    // differ by the taskbar when it is on the top or left, and now that the
+    // position really is saved every run (issue #64) the window would creep
+    // by the taskbar's size each time. SetWindowPlacement reads them the way
+    // they were written. SW_HIDE: still not shown - that comes below.
+    if (restore) {
+        WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT)};
+        placement.showCmd = SW_HIDE;
+        placement.rcNormalPosition = saved;
+        SetWindowPlacement(hwnd, &placement);
     }
 
     state.window = hwnd;

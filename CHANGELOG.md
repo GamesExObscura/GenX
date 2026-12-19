@@ -60,6 +60,15 @@
   netplay does not take the device. It is recognised by its image: the
   Japanese v2.1 (tested), and the US v2.1 by the checksum MAME lists for it
   (not tested). GenX does not include either.
+- **The window's position and maximized state were not kept** (issue #64).
+  The settings were written for the last time after the window had already
+  closed, and a closed window has no position and is never maximized - so
+  `window_maximized=0` went into the settings file every time, and a window
+  that had only been moved was never saved where it was. GenX now notes where
+  the window is as it closes, and opens there next time, maximized if it was
+  (minimized from maximized counts as maximized). Loading a game, or a game
+  changing its picture size, no longer resizes a maximized window; choosing
+  View > a scale does bring it down to that size.
 
 ### Changed
 

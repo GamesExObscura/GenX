@@ -47,6 +47,15 @@ public:
     //   msx_nemesis  the same, with 8KB page 15 fixed at $0000 (Nemesis).
     //   multi_4x8k   one write to $2000 picks all four 8KB banks, each with
     //                its own XOR (128 Hap, Game Mo-eumjip 188 Hap).
+    //
+    // four_pak (issue #63) is the Australian 4 PAK All Action multicart
+    // (HES/Open Corp). It keeps the windows in korean_pages_ as 16KB pairs:
+    //   $3FFE picks the bank at $0000 - the WHOLE slot, no fixed first
+    //   kilobyte (a game starts with JP $0000 into its own bank); $7FFF the
+    //   bank at $4000; $BFFF the bank at $8000, added to bits 4-5 of the
+    //   $3FFE bank. $FFFC-$FFFF do nothing. Measured from the ROM: the menu
+    //   writes all three and jumps to $0000, and Twin Mouse (at bank $18)
+    //   adds 8 to each $BFFF value itself while the games at $10/$20 add 0.
     enum class MapperKind {
         sega,
         codemasters,
@@ -57,11 +66,12 @@ public:
         msx,
         msx_nemesis,
         multi_4x8k,
+        four_pak,
     };
     // The kinds that read through korean_pages_ rather than mapper_.
     [[nodiscard]] static bool uses_8k_windows(MapperKind kind) noexcept {
         return kind == MapperKind::janggun || kind == MapperKind::msx || kind == MapperKind::msx_nemesis ||
-               kind == MapperKind::multi_4x8k;
+               kind == MapperKind::multi_4x8k || kind == MapperKind::four_pak;
     }
 
     bool load(mercury::core::RomImage image);
@@ -184,7 +194,8 @@ private:
     // 8KB Korean mappers: the value last written for each window $0000,
     // $2000, $4000, $6000, $8000, $A000. The ROM page is that value modulo
     // the ROM's 8KB page count, worked out on every read, so any value is
-    // safe; Janggun keeps bit 7 in it as its bit-reversal switch.
+    // safe; Janggun keeps bit 7 in it as its bit-reversal switch. four_pak
+    // stores each 16KB bank as its two 8KB pages (2n, 2n+1).
     std::array<std::uint16_t, 6> korean_pages_{0, 1, 0, 0, 0, 0};
 };
 

@@ -34,6 +34,14 @@
   off and on starts over at Flashback. In GenX that is Emulation > Soft Reset
   (Ctrl+R) for the next game and Hard Reset (Ctrl+Shift+R) for Flashback.
   This is worked out from the cartridge image, not checked on a real one.
+- **4 PAK All Action (Australia)** (issue #63) went back to its own menu
+  whichever game was picked. The cartridge pages its games in with its own
+  registers at $3FFE, $7FFF and $BFFF instead of the usual $FFFD-$FFFF, and
+  starts each game at $0000 in that game's own bank. GenX now has that board
+  for this cartridge. Adventure Kid, Power Block, Twin Mouse and Cave Dude all
+  start and play. At Power Block's "PUSH START", press button 1: Start is the
+  Master System's PAUSE button, and this game's own pause code leaves the
+  console's interrupts off, so it stops for good (as it would on a console).
 
 ### Changed
 

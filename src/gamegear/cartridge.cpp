@@ -44,10 +44,13 @@ constexpr KoreanCartridge kKoreanCartridges[] = {
     {0xBA5EC0E3, Cartridge::MapperKind::multi_4x8k},   // 128 Hap
     {0x380D7400, Cartridge::MapperKind::multi_4x8k},   // Game Mo-eumjip 188 Hap (v0)
     {0xC76601E0, Cartridge::MapperKind::multi_4x8k},   // Game Mo-eumjip 188 Hap (v1)
+    // Not Korean, but known the same way: no header names its board.
+    {0xA67F2A5C, Cartridge::MapperKind::four_pak},     // 4 PAK All Action (Australia) (issue #63)
 };
 
 constexpr const char* kMapperNames[] = {
     "sega", "codemasters", "korean_a000", "korean_16k", "msx_16k", "janggun", "msx", "msx_nemesis", "multi_4x8k",
+    "four_pak",
 };
 
 // Janggun's reversed banks: bit 7 swaps with bit 0, 6 with 1, and so on.
@@ -215,6 +218,12 @@ void Cartridge::reset_korean_windows() noexcept {
     if (kind_ == MapperKind::msx_nemesis) {
         // Nemesis has 8KB page 15 (its last) wired at $0000 for good.
         korean_pages_[0] = 15;
+    }
+    if (kind_ == MapperKind::four_pak) {
+        // 16KB banks 0, 1, 2. Only bank 0 at $0000 matters: the menu's first
+        // instructions write $3FFE, and it sets all three before it reads
+        // the other two.
+        korean_pages_ = {0, 1, 2, 3, 4, 5};
     }
 }
 
@@ -420,6 +429,23 @@ bool Cartridge::write_korean(std::uint16_t address, std::uint8_t value) noexcept
                 pages[5] = static_cast<std::uint8_t>(value ^ 0x1C);
             }
             return true;
+        case MapperKind::four_pak: {
+            const auto set_bank = [&pages](std::size_t window, unsigned bank) {
+                pages[window] = static_cast<std::uint16_t>(bank * 2);
+                pages[window + 1] = static_cast<std::uint16_t>(bank * 2 + 1);
+            };
+            switch (address) {
+                case 0x3FFE: set_bank(0, value); break;
+                case 0x7FFF: set_bank(2, value); break;
+                case 0xBFFF:
+                    // The game's own bank number, inside the 256KB block the
+                    // $3FFE bank sits in.
+                    set_bank(4, ((pages[0] / 2) & 0x30u) + value);
+                    break;
+                default: break;
+            }
+            return true;
+        }
         default:
             return false;
     }

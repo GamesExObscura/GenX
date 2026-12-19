@@ -218,6 +218,56 @@ void test_multi_4x8k() {
     check_byte("4x8K: the state brings the windows back", copy.read(0x6000), 0x3E);
 }
 
+// The 4 PAK All Action board (issue #63). 16KB bank n reads 8KB pages 2n and
+// 2n+1 here, so bank 5 reads 10 then 11.
+void test_four_pak() {
+    check("4 PAK All Action's CRC is the 4 PAK board", Cartridge::korean_mapper_for_crc(0xA67F2A5C) == Kind::four_pak);
+    Kind kind = Kind::sega;
+    check("the name four_pak is understood", Cartridge::mapper_from_name("four_pak", kind) && kind == Kind::four_pak);
+
+    auto cart = cartridge_with(Kind::four_pak);
+    check_byte("4PAK power-on: $0000 is bank 0", cart.read(0x0000), 0);
+    check_byte("4PAK power-on: $4000 is bank 1", cart.read(0x4000), 2);
+    check_byte("4PAK power-on: $8000 is bank 2", cart.read(0x8000), 4);
+    // The menu starting Twin Mouse: $3FFE=$18, $7FFF=$19, then JP $0000.
+    // The test ROM has 32 banks, so $18 is bank 24 -> pages 48/49.
+    cart.write(0x3FFE, 0x18);
+    cart.write(0x7FFF, 0x19);
+    check_byte("4PAK: $3FFE=$18 puts bank $18 at $0000 (no fixed 1KB)", cart.read(0x0000), 48);
+    check_byte("4PAK: ...the whole slot, $2000 too", cart.read(0x2000), 49);
+    check_byte("4PAK: $7FFF=$19 puts bank $19 at $4000", cart.read(0x4000), 50);
+    // Twin Mouse writes its bank + 8 to $BFFF; the board adds bits 4-5 of
+    // the $3FFE bank ($10), so bank 2 of the game is $1A.
+    cart.write(0xBFFF, 0x0A);
+    check_byte("4PAK: $BFFF=$0A with $3FFE=$18 -> bank $1A at $8000", cart.read(0x8000), 52);
+    check_byte("4PAK: ...and $A000 is its second half", cart.read(0xA000), 53);
+    cart.write(0xFFFF, 0x03);
+    cart.write(0xFFFE, 0x03);
+    cart.write(0xFFFD, 0x03);
+    cart.write(0xBFFE, 0x03);
+    cart.write(0x3FFF, 0x03);
+    check_byte("4PAK: $FFFD-$FFFF, $BFFE, $3FFF change nothing ($0000)", cart.read(0x0000), 48);
+    check_byte("4PAK: ... ($4000)", cart.read(0x4000), 50);
+    check_byte("4PAK: ... ($8000)", cart.read(0x8000), 52);
+    // A game in the first 256KB block: no offset added.
+    cart.write(0x3FFE, 0x05);
+    cart.write(0xBFFF, 0x07);
+    check_byte("4PAK: $3FFE=$05, $BFFF=$07 -> bank 7 at $8000", cart.read(0x8000), 14);
+
+    std::vector<std::uint8_t> blob;
+    mercury::core::StateWriter writer(blob);
+    cart.visit_state(writer);
+    cart.visit_korean_state(writer);
+    auto copy = cartridge_with(Kind::four_pak);
+    mercury::core::StateReader reader(blob.data(), blob.size());
+    copy.visit_state(reader);
+    copy.visit_korean_state(reader);
+    check("4PAK: state read back cleanly", reader.ok());
+    check_byte("4PAK: the state brings the banks back", copy.read(0x8000), 14);
+    cart.reset();
+    check_byte("4PAK: reset puts bank 0 back at $0000", cart.read(0x0000), 0);
+}
+
 void test_sega_unchanged() {
     Cartridge cart;
     cart.load(make_rom());
@@ -240,6 +290,7 @@ int main() {
     test_msx();
     test_msx_nemesis();
     test_multi_4x8k();
+    test_four_pak();
     test_sega_unchanged();
     std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;

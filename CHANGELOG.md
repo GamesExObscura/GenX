@@ -51,7 +51,9 @@
   changes the game, **X-Terminator: switch on ACTION (codes on)** is the
   switch on its side (off = NORMAL, the game runs untouched), and
   **X-Terminator: RESET button** brings its screen back with the game's
-  memory as it is, for the code search. On its code screen, button 1 and
+  memory as it is, for the code search (GenX holds the button down until the
+  device answers, so a press while the game is loading is not lost). On its
+  code screen, button 1 and
   button 2 change a digit, left and right move along the code, up and down
   pick the code line, and Start goes on. A code is 8 digits: "00", the
   value, then the address with the low byte first - 0045D0D2 writes $45 to

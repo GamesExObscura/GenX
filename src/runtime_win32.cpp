@@ -75,6 +75,10 @@ constexpr wchar_t kWindowClassName[] = L"MercuryRuntimeWindow";
 constexpr int kWindowScale = 4;
 constexpr int kGenesisWindowScale = 2;
 constexpr int kFrameBudgetSteps = 400000;
+// The X-Terminator's RESET button: held at most this many frames, waiting for
+// the device to answer, and this many more once it has (press_xterminator_reset).
+constexpr int kXtermResetLongest = 180;
+constexpr int kXtermResetAfter = 5;
 constexpr std::size_t kAudioBufferCount = 4;
 constexpr std::size_t kAudioChunkSamples = 512;
 constexpr int kRuntimeAudioGain = 4;
@@ -579,7 +583,7 @@ struct RuntimeState {
     // RESET button; the game plugged into it now, and the last one, which the
     // file dialog opens beside next time.
     bool xterm_action = true;
-    int xterm_reset_frames = 0;
+    int xterm_reset_frames = 0;  // see press_xterminator_reset
     std::filesystem::path xterm_game_path;
     std::filesystem::path xterm_last_game;
     // Emulation > Region (issue #35): 0 = by the cartridge, 'U' USA (60Hz),
@@ -4497,7 +4501,8 @@ void step_until_next_frame(RuntimeState& state) {
         return;
     }
     // The X-Terminator's RESET button (Cheats > X-Terminator RESET button):
-    // held for a few frames, so the next interrupt finds it down.
+    // held until the device has answered, then a few frames more - see
+    // press_xterminator_reset.
     if (state.game_gear.cartridge().has_xterminator()) {
         state.game_gear.mutable_cartridge().set_xterminator_reset(state.xterm_reset_frames > 0);
         if (state.xterm_reset_frames > 0) {
@@ -4525,6 +4530,9 @@ void step_until_next_frame(RuntimeState& state) {
         }
 
         if (state.game_gear.vdp().frames_elapsed() != start_frame) {
+            if (state.xterm_reset_frames > kXtermResetAfter && state.game_gear.cartridge().xterminator_active()) {
+                state.xterm_reset_frames = kXtermResetAfter;
+            }
             present_game_gear_frame(state);
             return;
         }
@@ -10878,9 +10886,14 @@ void press_xterminator_reset(RuntimeState& state) {
     if (state.netplay.active() || !xterminator_loaded(state)) {
         return;
     }
-    // Long enough for an interrupt to find it held; the device then shows its
-    // screen with the game's memory as it was, for its code search.
-    state.xterm_reset_frames = 6;
+    // The device looks at the button when it takes an interrupt, and a game
+    // can go a long while without one - Sonic loading its title runs 37
+    // frames with none, and a six-frame press then is missed. So it stays
+    // down until the device is in front (then kXtermResetAfter frames more,
+    // as a six-frame press it answers at once would be), or three seconds
+    // have gone by. The device then shows its screen with the game's memory
+    // as it was, for its code search.
+    state.xterm_reset_frames = kXtermResetLongest;
     set_status(state, L"X-Terminator RESET");
 }
 

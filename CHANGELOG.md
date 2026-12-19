@@ -42,6 +42,24 @@
   start and play. At Power Block's "PUSH START", press button 1: Start is the
   Master System's PAUSE button, and this game's own pause code leaves the
   console's interrupts off, so it stops for good (as it would on a console).
+- **X-Terminator (Japan) (v2.1)** (issue #62) showed only a black screen. It
+  is not a game but a Game Gear cheat device: a game cartridge plugs into its
+  top, and its own screen comes first - six codes to type in, and a search for
+  new ones - before it starts the game. GenX now has the device. Opening its
+  file asks which game is plugged into it (Cancel leaves it empty), and the
+  Cheats menu has three new items: **X-Terminator: game plugged in...**
+  changes the game, **X-Terminator: switch on ACTION (codes on)** is the
+  switch on its side (off = NORMAL, the game runs untouched), and
+  **X-Terminator: RESET button** brings its screen back with the game's
+  memory as it is, for the code search. On its code screen, button 1 and
+  button 2 change a digit, left and right move along the code, up and down
+  pick the code line, and Start goes on. A code is 8 digits: "00", the
+  value, then the address with the low byte first - 0045D0D2 writes $45 to
+  $D2D0. The game keeps its own battery save; its save states and cheat
+  list are kept apart from the game's own ("<game> (X-Terminator)"), and
+  netplay does not take the device. It is recognised by its image: the
+  Japanese v2.1 (tested), and the US v2.1 by the checksum MAME lists for it
+  (not tested). GenX does not include either.
 
 ### Changed
 

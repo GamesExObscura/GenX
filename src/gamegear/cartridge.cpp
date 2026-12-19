@@ -157,19 +157,53 @@ bool Cartridge::detect_serial_eeprom(const mercury::core::RomImage& image) noexc
     }
 }
 
+bool Cartridge::is_xterminator(const std::vector<std::uint8_t>& bytes) noexcept {
+    if (bytes.size() != 8 * 1024) {
+        return false;
+    }
+    const auto crc = crc32(bytes.data(), bytes.size());
+    // v2.1J is the dump issue #62 came with. v2.1 (USA, Europe) is the CRC
+    // MAME's Game Gear software list gives; no dump of it was tried here.
+    return crc == 0xE498090D || crc == 0x0F448220;
+}
+
 bool Cartridge::load(mercury::core::RomImage image) {
     if (image.empty()) {
         return false;
     }
 
+    if (is_xterminator(image.bytes)) {
+        return attach_xterminator(std::move(image.bytes));
+    }
+    xterm_rom_.clear();
+    adopt_game(std::move(image));
+    return true;
+}
+
+bool Cartridge::attach_xterminator(std::vector<std::uint8_t> program) {
+    if (program.empty()) {
+        return false;
+    }
+    xterm_rom_ = std::move(program);
+    xterm_action_ = false;
+    xterm_reset_held_ = false;
+    adopt_game({});
+    return true;
+}
+
+void Cartridge::insert_game(mercury::core::RomImage game) {
+    adopt_game(std::move(game));
+}
+
+void Cartridge::adopt_game(mercury::core::RomImage image) {
     rom_ = std::move(image);
-    kind_ = detect_mapper(rom_);
+    kind_ = rom_.empty() ? MapperKind::sega : detect_mapper(rom_);
     // A diagnostic: run a dump that is not in the Korean list on one of
     // those mappers anyway (MERCURY_SMS_MAPPER=janggun, msx, ...).
     if (MapperKind forced{}; mapper_from_name(std::getenv("MERCURY_SMS_MAPPER"), forced)) {
         kind_ = forced;
     }
-    uses_serial_eeprom_ = detect_serial_eeprom(rom_);
+    uses_serial_eeprom_ = !rom_.empty() && detect_serial_eeprom(rom_);
     codemasters_checksum_ =
         kind_ == MapperKind::codemasters
             ? static_cast<std::uint16_t>(rom_.bytes[0x7FE6] |
@@ -182,10 +216,13 @@ bool Cartridge::load(mercury::core::RomImage image) {
     // if those reads come back 0x00.
     cart_ram_.fill(0xFF);
     reset();
-    return true;
 }
 
 void Cartridge::reset() {
+    // Power on: the X-Terminator answers first, with blank RAM (its program
+    // checks a flag there to tell a cold start from its RESET button).
+    xterm_active_ = true;
+    xterm_ram_.fill(0x00);
     mapper_.reset();
     codemasters_banks_ = {0x00, 0x01, 0x00};
     codemasters_ram_enabled_ = false;
@@ -228,7 +265,7 @@ void Cartridge::reset_korean_windows() noexcept {
 }
 
 bool Cartridge::loaded() const noexcept {
-    return !rom_.empty();
+    return !rom_.empty() || has_xterminator();
 }
 
 std::size_t Cartridge::rom_size_bytes() const noexcept {
@@ -247,8 +284,26 @@ const MapperState& Cartridge::mapper() const noexcept {
     return mapper_;
 }
 
+std::uint8_t Cartridge::read_xterminator(std::uint16_t address) const noexcept {
+    if (address >= 0x2000 && address <= 0x3FFF) {
+        return xterm_ram_[address & 0x1FFF];
+    }
+    if (address == 0x0007) {
+        return static_cast<std::uint8_t>((xterm_rom_[0x0007] & 0xFE) | (xterm_reset_held_ ? 0x00 : 0x01));
+    }
+    return address <= 0xBFFF ? xterm_rom_[address % xterm_rom_.size()] : std::uint8_t{0xFF};
+}
+
 std::uint8_t Cartridge::read(std::uint16_t address) const noexcept {
-    if (!loaded()) {
+    if (has_xterminator()) {
+        if (address == 0x0038) {
+            xterm_active_ = xterm_action_ ? !xterm_active_ : xterm_reset_held_;
+        }
+        if (xterm_active_) {
+            return read_xterminator(address);
+        }
+    }
+    if (rom_.empty()) {
         return 0xFF;
     }
 
@@ -305,6 +360,12 @@ std::uint8_t Cartridge::read(std::uint16_t address) const noexcept {
 }
 
 void Cartridge::write(std::uint16_t address, std::uint8_t value) noexcept {
+    if (has_xterminator() && xterm_active_ && address <= 0xBFFF) {
+        if (address >= 0x2000 && address <= 0x3FFF) {
+            xterm_ram_[address & 0x1FFF] = value;
+        }
+        return;
+    }
     if (kind_ == MapperKind::codemasters) {
         switch (address) {
             case 0x0000:
@@ -517,6 +578,14 @@ std::string Cartridge::describe() const {
     if (!loaded()) {
         out << "no ROM loaded";
         return out.str();
+    }
+    if (has_xterminator()) {
+        out << "X-Terminator (" << (xterm_active_ ? "answering" : "game answering") << ", switch "
+            << (xterm_action_ ? "ACTION" : "NORMAL") << ") in front of ";
+        if (rom_.empty()) {
+            out << "an empty slot";
+            return out.str();
+        }
     }
 
     const auto banks = visible_banks();

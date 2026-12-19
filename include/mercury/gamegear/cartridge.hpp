@@ -168,7 +168,52 @@ private:
     // MERCURY_SMS_MAPPER's value (the names mapper_name gives), or false.
     [[nodiscard]] static bool mapper_from_name(const char* name, MapperKind& kind) noexcept;
 
+    // X-TERMINATOR (issue #62): a Game Gear cheat device. The game cartridge
+    // plugs into the top of it and it plugs into the console. Loading its own
+    // 8KB program (found by CRC) puts it in front of an empty slot;
+    // insert_game puts a game in that slot.
+    //   - While it is ACTIVE, the whole cartridge space reads its program
+    //     (mirrored), except $2000-$3FFF, which is its own 8KB of RAM, and
+    //     $0007, whose bit 0 is its RESET button (0 = held). Cartridge writes
+    //     go to that RAM or nowhere. It starts active.
+    //   - Every read of $0038 - the IRQ vector, so every interrupt - decides
+    //     again: with its switch on NORMAL the game takes over (or the device,
+    //     while RESET is held); on ACTION it swaps, so the device's handler
+    //     (a NOP at $0038, then its own code) runs on each interrupt, pokes
+    //     its six codes into RAM and jumps to $0038 again, which hands over to
+    //     the game's own handler. Its menu starts the game the same way: a
+    //     read of $0038, then JP $0000.
+    //   - The $FFFC-$FFFF registers always reach the game's mapper.
+    // From MAME's sega8 X-Terminator device and this program's own code.
+    [[nodiscard]] static bool is_xterminator(const std::vector<std::uint8_t>& bytes) noexcept;
+    // Put this program in as the X-Terminator, in front of an empty slot,
+    // switch on NORMAL - what load() does with a known X-Terminator dump (and
+    // the tests with a made-up one). An empty program is refused.
+    bool attach_xterminator(std::vector<std::uint8_t> program);
+    [[nodiscard]] bool has_xterminator() const noexcept { return !xterm_rom_.empty(); }
+    [[nodiscard]] bool has_game() const noexcept { return !rom_.empty(); }
+    // The game in the X-Terminator's slot (an empty image takes it out), as
+    // if just powered on.
+    void insert_game(mercury::core::RomImage game);
+    // The NORMAL / ACTION switch on its side, and its RESET button.
+    void set_xterminator_action(bool action) noexcept { xterm_action_ = action; }
+    [[nodiscard]] bool xterminator_action() const noexcept { return xterm_action_; }
+    void set_xterminator_reset(bool held) noexcept { xterm_reset_held_ = held; }
+    [[nodiscard]] bool xterminator_active() const noexcept { return xterm_active_; }
+    // Its RAM ($2000-$3FFF), for probes and tests.
+    [[nodiscard]] const std::array<std::uint8_t, 0x2000>& xterminator_ram() const noexcept { return xterm_ram_; }
+    // Which side answers and the device's RAM. Only the X-Terminator's states
+    // carry these, so every other cartridge's state keeps its shape.
+    template <typename Archive>
+    void visit_xterminator_state(Archive& ar) {
+        ar(xterm_active_);
+        ar(xterm_ram_);
+    }
+
   private:
+    // The game's bytes become this cartridge: mapper, EEPROM, RAM.
+    void adopt_game(mercury::core::RomImage image);
+    [[nodiscard]] std::uint8_t read_xterminator(std::uint16_t address) const noexcept;
     [[nodiscard]] std::uint8_t read_8k_window(std::uint16_t address) const noexcept;
     // True when the write was a Korean mapper's alone; false sends it on to
     // the Sega handling (korean_16k keeps the Sega registers too).
@@ -197,6 +242,14 @@ private:
     // safe; Janggun keeps bit 7 in it as its bit-reversal switch. four_pak
     // stores each 16KB bank as its two 8KB pages (2n, 2n+1).
     std::array<std::uint16_t, 6> korean_pages_{0, 1, 0, 0, 0, 0};
+    // The X-Terminator: its program (empty when there is none), its RAM,
+    // which side answers (mutable: a READ of $0038 flips it, and reads are
+    // const), its switch and its RESET button.
+    std::vector<std::uint8_t> xterm_rom_;
+    std::array<std::uint8_t, 0x2000> xterm_ram_{};
+    mutable bool xterm_active_ = true;
+    bool xterm_action_ = false;
+    bool xterm_reset_held_ = false;
 };
 
 }  // namespace mercury::gamegear

@@ -165,6 +165,11 @@
 
 // Cheats. Its own menu for the same reason: a code is typed while playing.
 #define IDM_CHEAT_GAME_GENIE 40601
+// The X-Terminator (issue #62): the game plugged into it, its NORMAL/ACTION
+// switch and its RESET button.
+#define IDM_XTERM_GAME 40602
+#define IDM_XTERM_ACTION 40603
+#define IDM_XTERM_RESET 40604
 
 // Help. Asks GitHub for the newest release and says whether this is it.
 #define IDM_HELP_CHECK_UPDATES 40701

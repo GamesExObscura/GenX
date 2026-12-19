@@ -574,6 +574,14 @@ struct RuntimeState {
     // Sega CD > 32X plugged in. Off runs every disc on a Sega CD alone - see
     // Genesis::set_cd_32x. With no 32X BIOS it is unplugged regardless.
     bool cd_32x = true;
+    // Cheats > X-Terminator (issue #62). Its switch: ACTION (codes on) or
+    // NORMAL (the game runs untouched); the frames left on a press of its
+    // RESET button; the game plugged into it now, and the last one, which the
+    // file dialog opens beside next time.
+    bool xterm_action = true;
+    int xterm_reset_frames = 0;
+    std::filesystem::path xterm_game_path;
+    std::filesystem::path xterm_last_game;
     // Emulation > Region (issue #35): 0 = by the cartridge, 'U' USA (60Hz),
     // 'E' Europe (50Hz), 'J' Japan (60Hz). Cartridges only - see
     // Genesis::apply_cartridge_region. Saved as region=auto|usa|europe|japan.
@@ -4485,6 +4493,14 @@ void step_until_next_frame(RuntimeState& state) {
         step_until_next_frame_genesis(state);
         return;
     }
+    // The X-Terminator's RESET button (Cheats > X-Terminator RESET button):
+    // held for a few frames, so the next interrupt finds it down.
+    if (state.game_gear.cartridge().has_xterminator()) {
+        state.game_gear.mutable_cartridge().set_xterminator_reset(state.xterm_reset_frames > 0);
+        if (state.xterm_reset_frames > 0) {
+            --state.xterm_reset_frames;
+        }
+    }
     const auto start_frame = state.game_gear.vdp().frames_elapsed();
 
     for (int steps = 0; steps < kFrameBudgetSteps; ++steps) {
@@ -5178,6 +5194,10 @@ void load_settings(RuntimeState& state) {
             state.check_for_updates = value != "0";
         } else if (key == "cd_32x") {
             state.cd_32x = value != "0";
+        } else if (key == "xterminator_action") {
+            state.xterm_action = value != "0";
+        } else if (key == "xterminator_game") {
+            state.xterm_last_game = std::filesystem::u8path(value);
         } else if (key == "region") {
             state.region_override = value == "usa"      ? 'U'
                                     : value == "europe" ? 'E'
@@ -5398,6 +5418,7 @@ void save_settings(const RuntimeState& state) {
     out << "hide_cursor=" << (state.hide_cursor ? 1 : 0) << "\n";
     out << "check_for_updates=" << (state.check_for_updates ? 1 : 0) << "\n";
     out << "cd_32x=" << (state.cd_32x ? 1 : 0) << "\n";
+    out << "xterminator_action=" << (state.xterm_action ? 1 : 0) << "\n";
     out << "region="
         << (state.region_override == 'U'   ? "usa"
             : state.region_override == 'E' ? "europe"
@@ -5467,6 +5488,9 @@ void save_settings(const RuntimeState& state) {
     }
     out << "bios_folder_32x=" << utf8_of(state.bios_folder_32x) << "\n";
     out << "bios_folder_segacd=" << utf8_of(state.bios_folder_segacd) << "\n";
+    if (!state.xterm_last_game.empty()) {
+        out << "xterminator_game=" << utf8_of(state.xterm_last_game) << "\n";
+    }
     // The Game Genie master switch. The codes themselves are per game and
     // live in their own files; this is the one "are cheats on at all" bit.
     out << "cheats_on=" << (state.cheats_on ? 1 : 0) << "\n";
@@ -5663,6 +5687,12 @@ std::wstring game_name(const RuntimeState& state) {
     if (mercury::platform::cd_drive_letter(state.rom_path) != 0) {
         return drive_disc_name(state);
     }
+    // A game in the X-Terminator (issue #62): its save states and cheat list
+    // are its own, kept apart from the game's states without the device (a
+    // state carries the device too, so one cannot load into the other).
+    if (state.machine == Machine::game_gear && !state.xterm_game_path.empty()) {
+        return state.xterm_game_path.stem().wstring() + L" (X-Terminator)";
+    }
     return state.rom_path.stem().wstring();
 }
 
@@ -5751,7 +5781,11 @@ std::filesystem::path battery_path(const RuntimeState& state) {
                          : state.save_folders[which];
     std::error_code ignored;
     std::filesystem::create_directories(directory, ignored);
-    auto name = game_name(state);
+    // A game in the X-Terminator (issue #62) keeps the save it has without
+    // one: the battery is on the game's own board.
+    auto name = state.machine == Machine::game_gear && !state.xterm_game_path.empty()
+                    ? state.xterm_game_path.stem().wstring()
+                    : game_name(state);
     if (name.empty()) {
         name = L"cartridge";
     }
@@ -6161,6 +6195,10 @@ HMENU build_menu(RuntimeState& state) {
 
     HMENU cheats = CreatePopupMenu();
     AppendMenuW(cheats, MF_STRING, IDM_CHEAT_GAME_GENIE, L"Cheat &codes (Game Genie, Action Replay)...");
+    AppendMenuW(cheats, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(cheats, MF_STRING, IDM_XTERM_GAME, L"X-Terminator: &game plugged in...");
+    AppendMenuW(cheats, MF_STRING, IDM_XTERM_ACTION, L"X-Terminator: switch on &ACTION (codes on)");
+    AppendMenuW(cheats, MF_STRING, IDM_XTERM_RESET, L"X-Terminator: &RESET button");
     AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(cheats), L"C&heats");
 
     HMENU multiplayer = CreatePopupMenu();
@@ -6537,6 +6575,17 @@ void sync_menu_state(const RuntimeState& state) {
     // Plugging hardware in or out is a power cycle, which a netplay session
     // cannot take from one end only.
     CheckMenuItem(state.menu, IDM_CD_32X, MF_BYCOMMAND | (state.cd_32x ? MF_CHECKED : MF_UNCHECKED));
+    // The X-Terminator's game and RESET button only mean something with one
+    // in; its switch can be set beforehand. None of it from one end of netplay.
+    const bool xterminator_in = state.rom_loaded && state.machine == Machine::game_gear &&
+                                state.game_gear.cartridge().has_xterminator();
+    EnableMenuItem(state.menu, IDM_XTERM_GAME,
+                   MF_BYCOMMAND | (xterminator_in && !state.netplay.active() ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(state.menu, IDM_XTERM_RESET,
+                   MF_BYCOMMAND | (xterminator_in && !state.netplay.active() ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(state.menu, IDM_XTERM_ACTION,
+                   MF_BYCOMMAND | (state.netplay.active() ? MF_GRAYED : MF_ENABLED));
+    CheckMenuItem(state.menu, IDM_XTERM_ACTION, MF_BYCOMMAND | (state.xterm_action ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(state.menu, IDM_EMU_AUTO_GUN,
                   MF_BYCOMMAND | (state.auto_light_gun ? MF_CHECKED : MF_UNCHECKED));
     // By command: the group is every item from Automatic down to Sports Pad
@@ -6665,6 +6714,10 @@ void update_title(const RuntimeState& state) {
     }
     if (state.rom_loaded) {
         title += L" - " + game_display_name(state, state.rom_path);
+        // The game plugged into an X-Terminator (issue #62).
+        if (state.machine == Machine::game_gear && !state.xterm_game_path.empty()) {
+            title += L" + " + state.xterm_game_path.filename().wstring();
+        }
     }
     // Netplay is a MODE, not an event, so it belongs in the title rather than
     // in the status line - which clears itself after two seconds and left a
@@ -6692,6 +6745,8 @@ void unload_rom(RuntimeState& state) {
     state.rom_loaded = false;
     state.paused = false;
     state.faulted = false;
+    state.xterm_game_path.clear();
+    state.xterm_reset_frames = 0;
     // A gun the game had plugged in goes with it.
     release_auto_gun(state);
     // The history belongs to the cartridge that is going away.
@@ -7108,6 +7163,11 @@ void announce_auto_gun(RuntimeState& state) {
 
 void finish_loading_machine(RuntimeState& state, Machine machine,
                             const std::filesystem::path& path, int gain) {
+    // A new cartridge: no game in an X-Terminator until one is chosen - see
+    // choose_xterminator_game. Cleared first, because the battery file and the
+    // cheat list below are named after it.
+    state.xterm_game_path.clear();
+    state.xterm_reset_frames = 0;
     state.machine = machine;
     state.audio_gain = gain;
     state.rom_path = path;
@@ -7173,6 +7233,15 @@ void finish_loading_machine(RuntimeState& state, Machine machine,
     // opens it on the other console too. Nothing to mirror without a file.
     if (!path.empty()) {
         gear_link_mirror_rom(state, path);
+    }
+    // The X-Terminator (issue #62) is a cheat device with nothing in it yet:
+    // ask which game goes in once this load has finished (posted, so every
+    // way of opening a cartridge gets the question, after its own work).
+    if (machine == Machine::game_gear && state.game_gear.cartridge().has_xterminator()) {
+        state.game_gear.mutable_cartridge().set_xterminator_action(state.xterm_action);
+        if (state.window != nullptr && !state.netplay.active()) {
+            PostMessageW(state.window, WM_COMMAND, IDM_XTERM_GAME, 0);
+        }
     }
 }
 
@@ -8875,6 +8944,8 @@ std::string narrow(const std::wstring& text) {
 
 void end_netplay(RuntimeState& state);
 
+bool xterminator_loaded(const RuntimeState& state);
+
 void begin_netplay(RuntimeState& state, bool hosting) {
     // WHAT CAN GO OVER THE NETWORK, and why each refusal is what it is.
     //
@@ -8907,6 +8978,19 @@ void begin_netplay(RuntimeState& state, bool hosting) {
                     L"console.",
                     L"GenX", MB_OK | MB_ICONINFORMATION);
         return;
+    }
+    // The X-Terminator (issue #62): the handshake compares the cartridge it
+    // was opened from - the device - and never sees the game plugged into it,
+    // so two different games would pass as the same one.
+    {
+        const RuntimeState* partner = link_partner(state);
+        if (xterminator_loaded(state) || (partner != nullptr && xterminator_loaded(*partner))) {
+            MessageBoxW(state.window,
+                        L"Netplay does not take the X-Terminator - open the game on its own, "
+                        L"or use Cheats > Cheat codes for its codes.",
+                        L"GenX", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
     }
     // 32X and Sega CD games are allowed: since state version 5 the state the
     // host sends carries both, and the handshake compares the disc and the
@@ -10689,6 +10773,103 @@ void toggle_disc_under_cartridge(RuntimeState& state) {
     }
     hard_reset(state);
     set_status(state, L"Sega CD under the cartridge - " + widen(state.genesis.segacd().disc().title()));
+}
+
+// --- the X-Terminator (issue #62) -------------------------------------------
+// A Game Gear cheat device: the game cartridge plugs into its top, and it
+// shows its own screen first - six codes to type in, and a search for new
+// ones - then starts the game. Opening its file in GenX asks which game is
+// plugged in; the Cheats menu changes the game, flips its NORMAL / ACTION
+// switch and presses its RESET button. See Cartridge::is_xterminator.
+bool xterminator_loaded(const RuntimeState& state) {
+    return state.rom_loaded && state.machine == Machine::game_gear &&
+           state.game_gear.cartridge().has_xterminator();
+}
+
+void choose_xterminator_game(RuntimeState& state) {
+    if (state.netplay.active()) {
+        return;
+    }
+    if (!xterminator_loaded(state)) {
+        MessageBoxW(state.window,
+                    L"Open the X-Terminator first (File > Open ROM > Game Gear / Master System), "
+                    L"then choose the game that plugs into it.",
+                    L"GenX", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    wchar_t path[MAX_PATH] = L"";
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = state.window;
+    dialog.lpstrFilter = L"Game Gear\0*.gg;*.zip;*.bin\0All files\0*.*\0\0";
+    dialog.lpstrFile = path;
+    dialog.nMaxFile = MAX_PATH;
+    dialog.lpstrTitle = L"Which game is plugged into the X-Terminator?";
+    std::wstring initial;
+    if (!state.xterm_last_game.empty()) {
+        initial = state.xterm_last_game.parent_path().wstring();
+    }
+    if (initial.empty() || !std::filesystem::is_directory(initial)) {
+        const auto& folder = state.games_folders[kSaveGameGear];
+        initial = !folder.empty() && std::filesystem::is_directory(folder) ? folder.wstring()
+                                                                            : state.rom_path.parent_path().wstring();
+    }
+    if (!initial.empty()) {
+        dialog.lpstrInitialDir = initial.c_str();
+    }
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    if (!GetOpenFileNameW(&dialog)) {
+        if (state.xterm_game_path.empty()) {
+            set_status(state, L"X-Terminator with nothing plugged in - Cheats > X-Terminator: "
+                              L"game plugged in... to put a game in");
+        }
+        return;
+    }
+    // The game that was in it keeps its save.
+    flush_battery(state, false);
+    const auto result = state.game_gear.insert_game(path);
+    if (!result.ok) {
+        MessageBoxW(state.window, widen(result.error).c_str(), L"GenX", MB_OK | MB_ICONERROR);
+        return;
+    }
+    state.xterm_game_path = path;
+    state.xterm_last_game = path;
+    save_settings(state);
+    state.game_gear.mutable_cartridge().set_xterminator_action(state.xterm_action);
+    // Its own battery save, cheat list and (through game_name) save states.
+    restore_battery(state);
+    load_cheats(state);
+    restart_machine(state, true);
+    update_title(state);
+    set_status(state, L"X-Terminator with " + state.xterm_game_path.filename().wstring() +
+                          (state.xterm_action
+                               ? L" - type codes on its screen, START plays"
+                               : L" - switch on NORMAL: codes are off (Cheats menu)"));
+}
+
+void toggle_xterminator_action(RuntimeState& state) {
+    if (state.netplay.active()) {
+        return;
+    }
+    state.xterm_action = !state.xterm_action;
+    save_settings(state);
+    // A switch on its side: it can be flipped while a game runs.
+    if (xterminator_loaded(state)) {
+        state.game_gear.mutable_cartridge().set_xterminator_action(state.xterm_action);
+    }
+    sync_menu_state(state);
+    set_status(state, state.xterm_action ? L"X-Terminator switch on ACTION: its codes are poked in"
+                                         : L"X-Terminator switch on NORMAL: the game runs untouched");
+}
+
+void press_xterminator_reset(RuntimeState& state) {
+    if (state.netplay.active() || !xterminator_loaded(state)) {
+        return;
+    }
+    // Long enough for an interrupt to find it held; the device then shows its
+    // screen with the game's memory as it was, for its code search.
+    state.xterm_reset_frames = 6;
+    set_status(state, L"X-Terminator RESET");
 }
 
 // --- rewind ----------------------------------------------------------------
@@ -13552,6 +13733,15 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
                     return 0;
                 case IDM_CHEAT_GAME_GENIE:
                     show_game_genie(*state);
+                    return 0;
+                case IDM_XTERM_GAME:
+                    choose_xterminator_game(*state);
+                    return 0;
+                case IDM_XTERM_ACTION:
+                    toggle_xterminator_action(*state);
+                    return 0;
+                case IDM_XTERM_RESET:
+                    press_xterminator_reset(*state);
                     return 0;
                 case IDM_FILE_CLOSE:
                     unload_rom(*state);

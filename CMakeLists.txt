@@ -280,6 +280,14 @@ target_link_libraries(sms_korean_mapper_tests PRIVATE mercury)
 
 add_test(NAME sms_korean_mapper_tests COMMAND sms_korean_mapper_tests)
 
+add_executable(xterminator_tests
+    src/tests/xterminator_tests.cpp
+)
+
+target_link_libraries(xterminator_tests PRIVATE mercury)
+
+add_test(NAME xterminator_tests COMMAND xterminator_tests)
+
 add_executable(miracle_piano_tests
     src/tests/miracle_piano_tests.cpp
 )

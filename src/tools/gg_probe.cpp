@@ -792,6 +792,38 @@ int main(int argc, char** argv) {
         return 1;
     }
     game_gear.reset();
+    // The X-Terminator (issue #62): MERCURY_XTERM_GAME=<rom> plugs a game into
+    // it, MERCURY_XTERM_ACTION=1 sets its switch to ACTION, and
+    // MERCURY_XTERM_RESET=frame:hold[,frame:hold...] holds its RESET button.
+    std::vector<std::pair<int, int>> xterm_resets;
+    bool xterm_reset_was_held = false;
+    if (game_gear.cartridge().has_xterminator()) {
+        if (const char* g = std::getenv("MERCURY_XTERM_GAME"); g != nullptr && *g != '\0') {
+            const auto inserted = game_gear.insert_game(std::filesystem::path(g));
+            if (!inserted.ok) {
+                std::cerr << "X-Terminator game load failed: " << inserted.error << "\n";
+                return 1;
+            }
+        }
+        if (const char* a = std::getenv("MERCURY_XTERM_ACTION"); a != nullptr && *a == '1') {
+            game_gear.mutable_cartridge().set_xterminator_action(true);
+        }
+        if (const char* r = std::getenv("MERCURY_XTERM_RESET"); r != nullptr && *r != '\0') {
+            std::string text(r);
+            std::size_t pos = 0;
+            while (pos < text.size()) {
+                const auto end = text.find(',', pos);
+                const auto piece = text.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+                int at = 0, hold = 8;
+                if (std::sscanf(piece.c_str(), "%d:%d", &at, &hold) >= 1) {
+                    xterm_resets.emplace_back(at, hold);
+                }
+                if (end == std::string::npos) break;
+                pos = end + 1;
+            }
+        }
+        std::cout << game_gear.cartridge().describe() << "\n";
+    }
     // A/B switch for the sprite latch: 228 restores the old behaviour of
     // taking the sprite settings as each line is drawn.
     if (const char* latch = std::getenv("MERCURY_GG_SPRITE_LATCH"); latch != nullptr && *latch != '\0') {
@@ -941,6 +973,18 @@ int main(int argc, char** argv) {
             game_gear.input_state().set_button(Button::start, true);
             holds[button_index(Button::start)] = options.auto_start_hold;
             std::cout << "[frame " << frame << "] start DOWN (auto)\n";
+        }
+
+        if (!xterm_resets.empty()) {
+            bool held = false;
+            for (const auto& [at, hold] : xterm_resets) {
+                held = held || (frame >= at && frame < at + hold);
+            }
+            if (held != xterm_reset_was_held) {
+                std::cout << "[frame " << frame << "] X-Terminator RESET " << (held ? "DOWN" : "UP") << "\n";
+                xterm_reset_was_held = held;
+            }
+            game_gear.mutable_cartridge().set_xterminator_reset(held);
         }
 
         for (auto it = holds.begin(); it != holds.end();) {
@@ -1314,8 +1358,28 @@ int main(int argc, char** argv) {
                       // active low. Distinguishes "press never reached the
                       // port" from "game read it and ignored it".
                       << " DC=" << hex8(game_gear.system_control().peek_port(0xC0))
-                      << " banks=" << bank_text(game_gear)
-                      << "\n";
+                      << " banks=" << bank_text(game_gear);
+            // MERCURY_PEEK=C000,D2AA: work RAM bytes, read without side effects.
+            if (const char* peek = std::getenv("MERCURY_PEEK"); peek != nullptr && *peek != '\0') {
+                std::string text(peek);
+                std::size_t pos = 0;
+                while (pos < text.size()) {
+                    const auto end = text.find(',', pos);
+                    const auto address = static_cast<std::uint16_t>(std::strtoul(
+                        text.substr(pos, end == std::string::npos ? std::string::npos : end - pos).c_str(), nullptr, 16));
+                    std::cout << " [" << hex16(address) << "]=" << hex8(game_gear.peek_ram(address));
+                    if (end == std::string::npos) break;
+                    pos = end + 1;
+                }
+            }
+            if (game_gear.cartridge().has_xterminator()) {
+                const auto& ram = game_gear.cartridge().xterminator_ram();
+                std::cout << " xterm=" << (game_gear.cartridge().xterminator_active() ? "on" : "game") << " x20A0=";
+                for (int i = 0; i < 8; ++i) {
+                    std::cout << hex8(ram[0xA0 + i]);
+                }
+            }
+            std::cout << "\n";
         }
     }
 

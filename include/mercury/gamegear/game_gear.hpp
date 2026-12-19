@@ -21,6 +21,10 @@ public:
     GameGear();
 
     [[nodiscard]] mercury::core::RomLoadResult load_rom(const std::filesystem::path& path);
+    // With an X-Terminator loaded (issue #62), the game cartridge plugged into
+    // it - an empty path takes the game out - and the console powered on
+    // again. Refused when the loaded cartridge is not an X-Terminator.
+    [[nodiscard]] mercury::core::RomLoadResult insert_game(const std::filesystem::path& path);
     void reset() noexcept;
     [[nodiscard]] mercury::core::Z80StepResult step() noexcept;
 
@@ -119,6 +123,13 @@ private:
         } else if constexpr (Archive::loading()) {
             cartridge_.reset_korean_windows();
             system_control_.reset_sports_pad_state();
+        }
+        // The X-Terminator (issue #62), last and only when there is one, so
+        // every other cartridge's state is exactly the shape it was and no
+        // version change is needed. Whether there is one comes from the file
+        // that was loaded, never from the state.
+        if (cartridge_.has_xterminator()) {
+            cartridge_.visit_xterminator_state(ar);
         }
     }
 

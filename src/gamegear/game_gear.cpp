@@ -71,6 +71,33 @@ mercury::core::RomLoadResult GameGear::load_rom(const std::filesystem::path& pat
     return result;
 }
 
+mercury::core::RomLoadResult GameGear::insert_game(const std::filesystem::path& path) {
+    if (!cartridge_.has_xterminator()) {
+        return {.ok = false, .image = {}, .error = "There is no X-Terminator to plug a game into."};
+    }
+    mercury::core::RomLoadResult result{.ok = true, .image = {}, .error = {}};
+    if (!path.empty()) {
+        result = mercury::core::load_rom_image(path);
+        if (!result.ok) {
+            return result;
+        }
+        if (Cartridge::is_xterminator(result.image.bytes)) {
+            return {.ok = false, .image = {}, .error = "That is an X-Terminator, not a game."};
+        }
+    }
+    // Still a Game Gear: the X-Terminator plugs into one. The game decides the
+    // rest, as when it is loaded by itself.
+    cartridge_.insert_game(result.image);
+    cartridge_device_ = SmsCartridgeDevice{};
+    cartridge_device_.needs_japanese_console = needs_japanese_console(result.image.bytes);
+    reset();
+    system_control_.set_tx_holding_register(wants_tx_holding_register(result.image.bytes));
+    system_control_.set_peripheral(cartridge_device_.peripheral);
+    system_control_.set_phaser_x_offset(cartridge_device_.phaser_x_offset);
+    apply_region();
+    return result;
+}
+
 // Does this cartridge need a transmit holding register on the link port?
 //
 // A write to $03 while a byte is still going out is normally thrown away, here

@@ -238,6 +238,18 @@ Action Replay codes that change RAM, such as lives or energy, are written
 again every frame, the way the real device does it. Codes are saved, and you
 can show only the ones for the loaded game.
 
+### What do I do with the X-Terminator?
+
+The X-Terminator is a Game Gear cheat device that a game cartridge plugs
+into. If you have its image, open it like any Game Gear game: GenX asks which
+game is plugged into it, then shows the device's own screen, where you type
+up to six codes and press Start to play. The three **Cheats → X-Terminator:**
+items change the game, set the switch on its side (ACTION = codes on,
+NORMAL = off) and press its RESET button, which brings its screen back
+mid-game for the code search. Its codes are `00VVLLHH`: value, then the
+address with the low byte first, so `0045D0D2` is the same as the Action
+Replay code `00D2-D045`.
+
 ### How do fast forward, rewind and turbo work?
 
 Hold the hotkey for each:

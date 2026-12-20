@@ -123,12 +123,20 @@ struct ResetMulticart {
     std::array<std::pair<std::uint32_t, std::uint32_t>, 4> games;
     std::uint8_t count;
 };
-constexpr std::array<ResetMulticart, 1> kResetMulticarts{{
+// Both carts below keep their second and third games in the image's last two
+// eighths - the same board, by the look of it, and the way MAME models them.
+// The order after the first game is not known for certain; it is image order.
+constexpr std::array<ResetMulticart, 2> kResetMulticarts{{
     // 3-in-1 Flashback - World Champ. Soccer - Tecmo World Cup 92 [p1]:
     // Flashback (USA) at 0, the header's; World Championship Soccer at
     // $180000 and Tecmo World Cup '92 (Japan) at $1C0000, 256KB each.
     {0x7D68, 0x8B36, 0x200000,
      {{{0x000000, 0x200000}, {0x180000, 0x040000}, {0x1C0000, 0x040000}}}, 3},
+    // 3-in-1 Road Rash - Ms. Pac-Man - Block Out [p1]: Road Rash (USA) at 0,
+    // the header's (768KB); Block Out at $0C0000 and Ms. Pac-Man at $0E0000,
+    // 128KB each.
+    {0x1EF5, 0xF690, 0x100000,
+     {{{0x000000, 0x100000}, {0x0C0000, 0x020000}, {0x0E0000, 0x020000}}}, 3},
 }};
 
 // The 32X's SH-2s run at 23.01MHz against the 68000's 7.67MHz, which is three

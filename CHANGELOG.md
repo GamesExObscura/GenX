@@ -27,13 +27,17 @@
   screen and then waits for the development hardware it was made to talk
   to over the console's third (EXT) port, as on a real console with nothing
   plugged in there.
-- **3-in-1 Flashback - World Champ. Soccer - Tecmo World Cup 92** (issue
-  #61) only ever started Flashback. The cartridge has no menu: the console's
-  RESET button moves it on to the next game - Flashback, World Championship
-  Soccer, Tecmo World Cup '92, then Flashback again - and turning the power
-  off and on starts over at Flashback. In GenX that is Emulation > Soft Reset
-  (Ctrl+R) for the next game and Hard Reset (Ctrl+Shift+R) for Flashback.
-  This is worked out from the cartridge image, not checked on a real one.
+- **3-in-1 Flashback - World Champ. Soccer - Tecmo World Cup 92** and
+  **3-in-1 Road Rash - Ms. Pac-Man - Block Out** (issue #61) only ever
+  started their first game. These cartridges have no menu: the console's
+  RESET button moves on to the next game, and turning the power off and on
+  starts over at the first. Flashback is followed by World Championship
+  Soccer and then Tecmo World Cup '92; Road Rash by Block Out and then
+  Ms. Pac-Man. In GenX that is Emulation > Soft Reset (Ctrl+R) for the next
+  game and Hard Reset (Ctrl+Shift+R) for the first. This is worked out from
+  the cartridge images (MAME treats both carts the same way), not checked on
+  real ones, and the order of the second and third games is not known for
+  certain.
 - **4 PAK All Action (Australia)** (issue #63) went back to its own menu
   whichever game was picked. The cartridge pages its games in with its own
   registers at $3FFE, $7FFF and $BFFF instead of the usual $FFFD-$FFFF, and

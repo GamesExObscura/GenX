@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.1.9 (unreleased)
+## v1.1.9 (2026-12-20)
 
 ### Fixed
 
@@ -57,15 +57,14 @@
   **X-Terminator: RESET button** brings its screen back with the game's
   memory as it is, for the code search (GenX holds the button down until the
   device answers, so a press while the game is loading is not lost). On its
-  code screen, button 1 and
-  button 2 change a digit, left and right move along the code, up and down
-  pick the code line, and Start goes on. A code is 8 digits: "00", the
-  value, then the address with the low byte first - 0045D0D2 writes $45 to
-  $D2D0. The game keeps its own battery save; its save states and cheat
-  list are kept apart from the game's own ("<game> (X-Terminator)"), and
-  netplay does not take the device. It is recognised by its image: the
-  Japanese v2.1 (tested), and the US v2.1 by the checksum MAME lists for it
-  (not tested). GenX does not include either.
+  code screen, button 1 and button 2 change a digit, left and right move
+  along the code, up and down pick the code line, and Start goes on. A code
+  is 8 digits: "00", the value, then the address with the low byte first -
+  0045D0D2 writes $45 to $D2D0. The game keeps its own battery save; its
+  save states and cheat list are kept apart from the game's own ("<game>
+  (X-Terminator)"), and netplay does not take the device. It is recognised
+  by its image: the Japanese v2.1 (tested), and the US v2.1 by the checksum
+  MAME lists for it (not tested). GenX does not include either.
 - **The window's position and maximized state were not kept** (issue #64).
   The settings were written for the last time after the window had already
   closed, and a closed window has no position and is never maximized - so

@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.1.10 (unreleased)
+
+### Fixed
+
+- **5-in-1 Megadrive Portable** (issue #66) and **Super 15-in-1** (issue
+  #67) only started their first game (Tiny Toon Adventures and Shove It!);
+  every other choice went back to the menu. These multicarts switch games
+  with a register on the cartridge: the menu writes to an address from
+  $A13000 up, and the address says where in the ROM the chosen game is.
+  GenX now has that register for these two carts, and every entry on both
+  menus starts its game. The console's RESET button goes back to the menu,
+  which is how such boards usually behave; that part is not checked on a
+  real cartridge.
+
 ## v1.1.9 (2026-12-20)
 
 ### Fixed

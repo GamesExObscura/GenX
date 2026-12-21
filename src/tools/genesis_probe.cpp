@@ -52,6 +52,40 @@ bool reset_pressed_at(int frame) {
     return std::find(frames.begin(), frames.end(), frame) != frames.end();
 }
 
+// MERCURY_INPUT_SCRIPT for --state-check: the letters the script holds at a
+// frame (its last entry at or before it; empty before the first), so a state
+// can be taken somewhere only a menu leads to - a multicart's later games
+// (issues #66, #67). Same format as the picture loop's.
+bool input_script_set() { return std::getenv("MERCURY_INPUT_SCRIPT") != nullptr; }
+std::string script_letters_at(int frame) {
+    static const std::vector<std::pair<int, std::string>> script = [] {
+        std::vector<std::pair<int, std::string>> steps;
+        if (const char* e = std::getenv("MERCURY_INPUT_SCRIPT")) {
+            const std::string text(e);
+            std::size_t pos = 0;
+            while (pos < text.size()) {
+                const auto comma = text.find(',', pos);
+                const auto piece = text.substr(pos, comma == std::string::npos ? comma : comma - pos);
+                const auto colon = piece.find(':');
+                if (colon != std::string::npos) {
+                    steps.emplace_back(std::atoi(piece.substr(0, colon).c_str()), piece.substr(colon + 1));
+                }
+                if (comma == std::string::npos) break;
+                pos = comma + 1;
+            }
+            std::sort(steps.begin(), steps.end(),
+                      [](const auto& a, const auto& b) { return a.first < b.first; });
+        }
+        return steps;
+    }();
+    std::string held;
+    for (const auto& step : script) {
+        if (step.first > frame) break;
+        held = step.second;
+    }
+    return held;
+}
+
 // A cartridge, or a Sega CD disc image. Discs are told apart by extension -
 // .cue, .iso, .chd - or, for a .bin, by being a raw or cooked CD sector rather
 // than a cartridge. "segacd" alone boots the BIOS with no disc.
@@ -2906,6 +2940,20 @@ int run_state_check(const std::filesystem::path& rom, int save_at, int distance,
     const auto drive = [&](mercury::genesis::Genesis& machine, int frame) {
         if (reset_pressed_at(frame)) {
             machine.soft_reset();
+        }
+        if (!auto_input && input_script_set()) {
+            using mercury::genesis::Button;
+            const auto held = script_letters_at(frame);
+            const auto has = [&held](char ch) { return held.find(ch) != std::string::npos; };
+            machine.port1().set_button(Button::up, has('u'));
+            machine.port1().set_button(Button::down, has('d'));
+            machine.port1().set_button(Button::left, has('l'));
+            machine.port1().set_button(Button::right, has('r'));
+            machine.port1().set_button(Button::a, has('a'));
+            machine.port1().set_button(Button::b, has('b'));
+            machine.port1().set_button(Button::c, has('c'));
+            machine.port1().set_button(Button::start, has('s'));
+            return;
         }
         if (!auto_input) return;
         using mercury::genesis::Button;

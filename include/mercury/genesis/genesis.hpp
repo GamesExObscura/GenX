@@ -397,15 +397,17 @@ private:
         if (version >= 9) {
             ar(realtec_boot_);
             ar(realtec_regs_);
-            ar(realtec_base_);
-            ar(realtec_blocks_);
+            // Also a menu multicart's bank (issues #66, #67), which needed
+            // no new version: the same two numbers describe it.
+            ar(block_base_);
+            ar(block_count_);
         } else if constexpr (Archive::loading()) {
             // Older files predate the board; a Realtec game never got past its
             // check in them, so the plain map is as good as anything.
             realtec_boot_ = false;
             realtec_regs_ = {};
-            realtec_base_ = 0;
-            realtec_blocks_ = 0;
+            block_base_ = 0;
+            block_count_ = 0;
         }
         if (version >= 10) {
             vdp_.visit_address_latch(ar);
@@ -543,13 +545,22 @@ private:
     std::array<std::pair<std::uint32_t, std::uint32_t>, 4> multicart_games_{};
     std::uint8_t multicart_count_ = 0;
     std::uint8_t multicart_game_ = 0;
+    // A MULTICART WITH A MENU (issues #66, #67): the menu picks a game by
+    // writing to $A130xx, and the address is the game's place in the ROM in
+    // 64KB blocks - see kMenuMulticarts in genesis.cpp. Its bank lives in
+    // block_base_/block_count_ below, which states already carry.
+    bool menu_multicart_ = false;
+    void menu_multicart_write(std::uint32_t address) noexcept;
     bool realtec_board_ = false;
     bool realtec_boot_ = false;
     // $400000, $402000 and $404000, as last written.
     std::array<std::uint8_t, 3> realtec_regs_{};
-    // What is shown after the switch: the first 64KB block and how many.
-    std::uint32_t realtec_base_ = 0;
-    std::uint32_t realtec_blocks_ = 0;
+    // A WINDOW OF 64KB BLOCKS over the ROM, for the boards that show one:
+    // the first block and how many before the window repeats (0 = the plain
+    // map). Realtec's board sets both on its switch; a menu multicart's
+    // register sets the first block and a count that covers the whole 4MB.
+    std::uint32_t block_base_ = 0;
+    std::uint32_t block_count_ = 0;
     void realtec_write(std::uint32_t address, std::uint8_t value) noexcept;
     // The DSP on the Virtua Racing cartridge. Inert unless the loaded ROM is an
     // SVP cart, and its address windows sit above every normal cartridge, so it

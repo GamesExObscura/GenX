@@ -139,6 +139,36 @@ constexpr std::array<ResetMulticart, 2> kResetMulticarts{{
      {{{0x000000, 0x100000}, {0x0C0000, 0x020000}, {0x0E0000, 0x020000}}}, 3},
 }};
 
+// MULTICARTS WITH A MENU THAT WRITE $A130xx (issues #66, #67). The menu sits
+// inside the first game - the header's start vector points at it - and to
+// start a game it writes one byte to $A130xx, whose ADDRESS says where the
+// game is: the low byte is its offset in 64KB blocks ($A13008 = $080000). It
+// then reloads SP and PC from $000000/$000004, which now come from the game.
+// The value written is whatever is in the register at the time and means
+// nothing. A1-A6 are taken (the cartridge port has no A0), and the ROM's
+// unconnected address lines repeat it over the whole 4MB, so a block past
+// the end of the image lands back inside it - the 15-in-1's menu has entries
+// at $200000-$500000 of a 2MB image, which start its own games again (at
+// later stages). RESET clears the register and so shows the menu again, as
+// these boards usually do; not confirmed on either cartridge. Matched like
+// kProtectedCarts; MERCURY_NO_MULTICART=1 leaves the register out, for an A/B.
+struct MenuMulticart {
+    std::uint16_t header_checksum;
+    std::uint16_t computed_checksum;
+    std::uint32_t size;
+};
+constexpr std::array<MenuMulticart, 2> kMenuMulticarts{{
+    // 5-in-1 Megadrive Portable [p1] (issue #66): Tiny Toon Adventures at 0
+    // with the menu at $076500, Sonic at $080000, Spider-Man at $100000,
+    // Rambo III at $180000, Championship Pro-Am at $1C0000.
+    {0xFFF2, 0x4279, 0x200000},
+    // Super 15-in-1 [p1] (issue #67): Shove It! at 0 with the menu at
+    // $017A20; Ms. Pac-Man at $020000; the rest at $040000-$1C0000. Seven
+    // games: Sunset Riders, Rambo III and the racer appear again under other
+    // names, which start them at later stages.
+    {0xDB77, 0xFC4D, 0x200000},
+}};
+
 // The 32X's SH-2s run at 23.01MHz against the 68000's 7.67MHz, which is three
 // to one almost exactly.
 constexpr std::int64_t kSh2CyclesPer68k = 3;
@@ -269,8 +299,8 @@ void Genesis::reset_internal(bool power_on) noexcept {
     // the board up and then restarts the 68000 itself.
     realtec_boot_ = realtec_board_;
     realtec_regs_ = {};
-    realtec_base_ = 0;
-    realtec_blocks_ = 0;
+    block_base_ = 0;
+    block_count_ = 0;
     or_bank_ = 0;
     // A reset multicart (kResetMulticarts) moves on to its next game on the
     // RESET button and back to its first on a power cycle - here, before the
@@ -442,6 +472,7 @@ Genesis::LoadResult Genesis::load_cd(const std::filesystem::path& disc,
     cd_attached_ = false;
     t5740_board_ = false;
     realtec_board_ = false;
+    menu_multicart_ = false;
     protection_count_ = 0;
     or_bank_board_ = false;
     or_bank_ = 0;
@@ -676,6 +707,7 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
     // A multicart that changes game on RESET (kResetMulticarts).
     multicart_count_ = 0;
     multicart_game_ = 0;
+    menu_multicart_ = false;
     if (const char* e = std::getenv("MERCURY_NO_MULTICART"); e == nullptr || e[0] == '0') {
         for (const auto& cart : kResetMulticarts) {
             if (cartridge_.header().checksum == cart.header_checksum &&
@@ -683,6 +715,14 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
                 cartridge_.compute_checksum() == cart.computed_checksum) {
                 multicart_games_ = cart.games;
                 multicart_count_ = cart.count;
+            }
+        }
+        // And one with a menu (kMenuMulticarts).
+        for (const auto& cart : kMenuMulticarts) {
+            if (cartridge_.header().checksum == cart.header_checksum &&
+                cartridge_.rom().size() == cart.size &&
+                cartridge_.compute_checksum() == cart.computed_checksum) {
+                menu_multicart_ = true;
             }
         }
     }
@@ -740,14 +780,14 @@ std::uint32_t Genesis::map_rom(std::uint32_t address) const noexcept {
         const auto& game = multicart_games_[multicart_game_];
         return game.first + (address & (game.second - 1));
     }
-    if (realtec_board_) {
+    if (realtec_board_ || menu_multicart_) {
         const auto size = static_cast<std::uint32_t>(cartridge_.rom().size());
         if (realtec_boot_) {
             // The last 8KB, repeated every 8KB from $000000 up.
             return (size - 0x2000u) + (address & 0x1FFFu);
         }
-        if (realtec_blocks_ != 0) {
-            const auto block = realtec_base_ + ((address >> 16) % realtec_blocks_);
+        if (block_count_ != 0) {
+            const auto block = block_base_ + ((address >> 16) % block_count_);
             return ((block << 16) | (address & 0xFFFFu)) % size;
         }
     }
@@ -799,9 +839,9 @@ void Genesis::realtec_write(std::uint32_t address, std::uint8_t value) noexcept 
             realtec_regs_[0] = static_cast<std::uint8_t>(value & 0x06);
             const std::uint32_t blocks = static_cast<std::uint32_t>(realtec_regs_[1]) * 2u;
             if (blocks != 0) {
-                realtec_base_ = (static_cast<std::uint32_t>(realtec_regs_[2]) << 1) |
-                                (static_cast<std::uint32_t>(realtec_regs_[0]) << 3);
-                realtec_blocks_ = blocks;
+                block_base_ = (static_cast<std::uint32_t>(realtec_regs_[2]) << 1) |
+                              (static_cast<std::uint32_t>(realtec_regs_[0]) << 3);
+                block_count_ = blocks;
                 realtec_boot_ = false;
             }
             return;
@@ -809,6 +849,20 @@ void Genesis::realtec_write(std::uint32_t address, std::uint8_t value) noexcept 
         default:
             return;
     }
+}
+
+// A menu multicart's register (kMenuMulticarts): a write anywhere in
+// $A13000-$A1307F, byte or word, whatever the value. A1-A6 of the address are
+// the game's offset in 64KB blocks, and the image's own size wraps it. Block 0
+// is the plain map the board comes out of reset with.
+void Genesis::menu_multicart_write(std::uint32_t address) noexcept {
+    const auto size = static_cast<std::uint32_t>(cartridge_.rom().size());
+    const std::uint32_t image_blocks = (size + 0xFFFFu) >> 16;
+    const std::uint32_t block = image_blocks == 0 ? 0 : (address & 0x7Eu) % image_blocks;
+    block_base_ = block;
+    // 64 blocks is the whole 4MB, so the window never repeats inside it and
+    // only the image size wraps it - see map_rom.
+    block_count_ = block == 0 ? 0 : 64;
 }
 
 std::uint32_t Genesis::sram_offset(std::uint32_t address) const noexcept {
@@ -1096,6 +1150,11 @@ void Genesis::write16(std::uint32_t address, std::uint16_t value) noexcept {
     // is on the low data lines of a word write.
     if (realtec_board_ && (address & 0xFF0000) == 0x400000) {
         realtec_write(address, static_cast<std::uint8_t>(value));
+        return;
+    }
+    // A menu multicart's register (kMenuMulticarts): the address is the data.
+    if (menu_multicart_ && (address & 0xFFFF80) == 0xA13000) {
+        menu_multicart_write(address);
         return;
     }
     // The OR bank register (kProtectedCarts): anywhere in $700000-$7FFFFF.
@@ -1417,6 +1476,10 @@ void Genesis::write8(std::uint32_t address, std::uint8_t value) noexcept {
     }
     if (realtec_board_ && (address & 0xFF0000) == 0x400000) {
         realtec_write(address, value);  // see the word path
+        return;
+    }
+    if (menu_multicart_ && (address & 0xFFFF80) == 0xA13000) {
+        menu_multicart_write(address);  // see the word path
         return;
     }
     if (or_bank_board_ && (address & 0xF00000) == 0x700000) {
@@ -2312,11 +2375,13 @@ void Genesis::sanitize_loaded() noexcept {
     // Realtec's board: what its registers can select. The base is at most
     // 7 * 2 | 6 * 8 = 62 blocks of 64KB, and a size byte gives at most 510.
     // The board only exists on a Realtec cartridge, whatever a file says.
+    // (A menu multicart's register gives a base below 64 and a count of 0
+    // or 64, inside the same bounds; map_rom wraps at the image size anyway.)
     realtec_regs_[0] &= 0x06;
     realtec_regs_[2] &= 0x07;
-    realtec_base_ &= 0x3F;
-    if (realtec_blocks_ > 510) {
-        realtec_blocks_ = 0;
+    block_base_ &= 0x3F;
+    if (block_count_ > 510) {
+        block_count_ = 0;
     }
     if (!realtec_board_) {
         realtec_boot_ = false;

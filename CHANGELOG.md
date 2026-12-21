@@ -13,6 +13,15 @@
   menus starts its game. The console's RESET button goes back to the menu,
   which is how such boards usually behave; that part is not checked on a
   real cartridge.
+- **Squirrel King (Taiwan)** (issue #68): as soon as a game started, the
+  squirrel jumped by itself, fell through the floor and lost a life, over
+  and over. The cartridge has a small chip that gives back the byte last
+  written to it, and the game uses it to set the stage number when it
+  starts up; with no chip the stage number came out as -1, and the game
+  read the wrong level data. GenX now has that chip for this cartridge, and
+  the game plays normally. Save states now carry the chip's contents (save
+  state version 13; older states still load), so netplay needs both sides
+  on this version.
 
 ## v1.1.9 (2026-12-20)
 

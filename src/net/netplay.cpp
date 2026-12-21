@@ -31,7 +31,11 @@ constexpr std::uint32_t kMagic = 0x584E4547;  // "GENX"
 // 4: the Mega Drive state is version 12 (Genesis::kStateVersion) - one byte
 // longer, so the drift check, which hashes the whole state, would see a
 // version 3 end disagree on every frame. Refused at the door instead.
-constexpr std::uint32_t kProtocolVersion = 4;
+// 6: the Mega Drive state is version 13 (issue #68's echo chip), four bytes
+// longer - refused at the door for the same reason. (5 is the number the
+// save-state padding change took on its own branch, which this one does not
+// carry; skipping it keeps the two from ever claiming the same number.)
+constexpr std::uint32_t kProtocolVersion = 6;
 constexpr std::size_t kKeyBytes = 32;   // AES-256
 constexpr std::size_t kNonceBytes = 12;
 constexpr std::size_t kTagBytes = 16;

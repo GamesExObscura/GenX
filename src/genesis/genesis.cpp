@@ -48,6 +48,12 @@ constexpr std::uint32_t kHiddenSramEnd = 0x200001;
 // recurses until the stack eats RAM) or in data (Top Fighter: an address
 // error, whose handler faults again for ever). The value only ever lives
 // inside that one routine with interrupts masked, so it is not saved.
+//
+// THE ECHO CHIP (issue #68): four one-byte latches at $400000-$40000F, one
+// for each four bytes. A write anywhere in a group stores the byte; a read
+// anywhere in it gives the byte back. Its answers depend on what was written,
+// so they cannot be a `reads` list, and they are saved (state version 13):
+// one write and its read are three frames apart.
 struct ProtectedCart {
     std::uint16_t header_checksum;
     std::uint16_t computed_checksum;
@@ -55,8 +61,9 @@ struct ProtectedCart {
     std::array<std::pair<std::uint32_t, std::uint16_t>, 6> reads;
     std::size_t count;
     bool or_bank_register;
+    bool echo_chip = false;
 };
-constexpr std::array<ProtectedCart, 6> kProtectedCarts{{
+constexpr std::array<ProtectedCart, 7> kProtectedCarts{{
     // Rockman X3 (Taiwan) (Unl). At $0C8AE6 it builds $A13000 in a register,
     // reads the word there twice and keeps the low nibble; anything but $C
     // prints "DECODE ERROR" and jumps into RAM it never filled. With $C it
@@ -104,6 +111,18 @@ constexpr std::array<ProtectedCart, 6> kProtectedCarts{{
     // Gunfight 3 in 1 (Taiwan) (Unl), issue #57: the OR bank register only,
     // used at power-on.
     {0x0000, 0x6FF8, 0x100000, {}, 0, true},
+    // Squirrel King (Taiwan) (Unl), issue #68: the echo chip. It keeps its
+    // pointer at $FF00FA (built at $016A7A as A0 & $FF7CA784 = $400000).
+    //   $0003AC: $01 to $400000, then $400002 is the STAGE NUMBER ($FF0044),
+    //            which indexes the level tables (($FF0044 - 1) * 4 at
+    //            $012DB0) - read as $FF it is -1, the tables are read from
+    //            8 bytes early, and the squirrel falls through the floor and
+    //            dies as soon as a game starts;
+    //   $000DC6: $27 to $400004, and three frames later $400006 is the row
+    //            count of the player-select screen's map ($FF: 65536 rows);
+    //   $006626 / $00A0CE: $01 then $00 to $400000 around each act's start,
+    //            each read back from $400002 in the same frame.
+    {0x0000, 0x8EC8, 0x100000, {}, 0, false, true},
 }};
 
 // MULTICARTS THAT CHANGE GAME ON RESET (issue #61). No menu, and nothing in
@@ -302,6 +321,9 @@ void Genesis::reset_internal(bool power_on) noexcept {
     block_base_ = 0;
     block_count_ = 0;
     or_bank_ = 0;
+    // The echo chip's latches: every read the game makes follows its own
+    // write, so what they hold at power-on is never seen.
+    echo_latches_ = {};
     // A reset multicart (kResetMulticarts) moves on to its next game on the
     // RESET button and back to its first on a power cycle - here, before the
     // 68000 fetches its vectors below, so it starts in the new game.
@@ -474,6 +496,7 @@ Genesis::LoadResult Genesis::load_cd(const std::filesystem::path& disc,
     realtec_board_ = false;
     menu_multicart_ = false;
     protection_count_ = 0;
+    echo_chip_ = false;
     or_bank_board_ = false;
     or_bank_ = 0;
     multicart_count_ = 0;
@@ -690,6 +713,7 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
     // MERCURY_NO_PROTECTION=1 leaves the chip out, for an A/B.
     protection_count_ = 0;
     or_bank_board_ = false;
+    echo_chip_ = false;
     if (const char* e = std::getenv("MERCURY_NO_PROTECTION"); e == nullptr || e[0] == '0') {
         const auto header_checksum = cartridge_.header().checksum;
         for (const auto& cart : kProtectedCarts) {
@@ -701,6 +725,7 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
                 protection_reads_ = cart.reads;
                 protection_count_ = cart.count;
                 or_bank_board_ = cart.or_bank_register;
+                echo_chip_ = cart.echo_chip;
             }
         }
     }
@@ -978,6 +1003,12 @@ std::uint16_t Genesis::read16(std::uint32_t address) noexcept {
             return protection_reads_[i].second;
         }
     }
+    // The echo chip (kProtectedCarts): its latch for this group. The game only
+    // reads bytes; a word gets the byte in both halves.
+    if (echo_chip_ && (address & 0xFFFFF0) == 0x400000) {
+        const std::uint16_t latch = echo_latches_[(address >> 2) & 0x03];
+        return static_cast<std::uint16_t>((latch << 8) | latch);
+    }
     // Only hardware registers are worth tallying; ROM fetches and RAM traffic
     // would bury the signal. 0x300000+ is above every normal cartridge and is
     // where an SVP cart puts its DSP RAM, so it is tallied too, and so is
@@ -1155,6 +1186,12 @@ void Genesis::write16(std::uint32_t address, std::uint16_t value) noexcept {
     // A menu multicart's register (kMenuMulticarts): the address is the data.
     if (menu_multicart_ && (address & 0xFFFF80) == 0xA13000) {
         menu_multicart_write(address);
+        return;
+    }
+    // The echo chip (kProtectedCarts). The game writes bytes; a word's low
+    // byte is kept, as on the OR bank register below.
+    if (echo_chip_ && (address & 0xFFFFF0) == 0x400000) {
+        echo_latches_[(address >> 2) & 0x03] = static_cast<std::uint8_t>(value);
         return;
     }
     // The OR bank register (kProtectedCarts): anywhere in $700000-$7FFFFF.
@@ -1385,6 +1422,9 @@ std::uint8_t Genesis::read8(std::uint32_t address) noexcept {
             return static_cast<std::uint8_t>((address & 1) != 0 ? (word & 0xFF) : (word >> 8));
         }
     }
+    if (echo_chip_ && (address & 0xFFFFF0) == 0x400000) {
+        return echo_latches_[(address >> 2) & 0x03];  // see the word path
+    }
     if (trace_reads_ && ((address >= 0x200000 && address < 0x210000) ||
                          (address >= 0x400000 && address < 0xE00000))) {
         ++read_tally_[address];
@@ -1480,6 +1520,10 @@ void Genesis::write8(std::uint32_t address, std::uint8_t value) noexcept {
     }
     if (menu_multicart_ && (address & 0xFFFF80) == 0xA13000) {
         menu_multicart_write(address);  // see the word path
+        return;
+    }
+    if (echo_chip_ && (address & 0xFFFFF0) == 0x400000) {
+        echo_latches_[(address >> 2) & 0x03] = value;  // see the word path
         return;
     }
     if (or_bank_board_ && (address & 0xF00000) == 0x700000) {

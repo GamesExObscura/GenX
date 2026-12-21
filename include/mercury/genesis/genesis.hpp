@@ -336,7 +336,10 @@ private:
     //
     // Version 12 appends the game a reset multicart is on (issue #61). Older
     // states load with the first game, which is the only one they could hold.
-    static constexpr std::uint32_t kStateVersion = 12;
+    //
+    // Version 13 appends the echo chip's four latches (issue #68). Older
+    // states load with them clear; no game with the chip ran in them.
+    static constexpr std::uint32_t kStateVersion = 13;
     static constexpr std::uint32_t kOldestCdVersion = 11;
     static constexpr std::uint8_t kMediaCd = 0x01;
     static constexpr std::uint8_t kMedia32x = 0x02;
@@ -418,6 +421,11 @@ private:
             ar(multicart_game_);
         } else if constexpr (Archive::loading()) {
             multicart_game_ = 0;
+        }
+        if (version >= 13) {
+            ar(echo_latches_);
+        } else if constexpr (Archive::loading()) {
+            echo_latches_ = {};
         }
         if constexpr (Archive::loading()) {
             sanitize_loaded();
@@ -539,6 +547,12 @@ private:
     // kProtectedCarts. Zero, and never written, on every other board.
     bool or_bank_board_ = false;
     std::uint8_t or_bank_ = 0;
+    // THE ECHO CHIP (issue #68, Squirrel King): four one-byte latches at
+    // $400000-$40000F, one per four bytes - a write stores the byte, a read
+    // anywhere in the same four gives it back. Saved (version 13): one of
+    // the game's writes is read back three frames later.
+    bool echo_chip_ = false;
+    std::array<std::uint8_t, 4> echo_latches_{};
     // A multicart that changes game on the RESET button (issue #61): its games
     // as (offset, size), how many (0 for every other cartridge), and the one
     // it is on - which IS saved, since a state can be taken in any of them.

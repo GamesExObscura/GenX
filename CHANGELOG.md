@@ -22,6 +22,11 @@
   the game plays normally. Save states now carry the chip's contents (save
   state version 13; older states still load), so netplay needs both sides
   on this version.
+- **The King of Fighters '99 (Taiwan)** (issue #69): a black screen from
+  power-on. The cartridge checks one of its own chips before the game
+  starts; GenX did not answer, so the game showed an error for a moment and
+  then crashed. GenX now gives this cartridge the answer it looks for, and
+  it goes through the intro, title, team select and fights normally.
 
 ## v1.1.9 (2026-12-20)
 

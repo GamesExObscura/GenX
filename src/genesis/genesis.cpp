@@ -63,7 +63,7 @@ struct ProtectedCart {
     bool or_bank_register;
     bool echo_chip = false;
 };
-constexpr std::array<ProtectedCart, 7> kProtectedCarts{{
+constexpr std::array<ProtectedCart, 8> kProtectedCarts{{
     // Rockman X3 (Taiwan) (Unl). At $0C8AE6 it builds $A13000 in a register,
     // reads the word there twice and keeps the low nibble; anything but $C
     // prints "DECODE ERROR" and jumps into RAM it never filled. With $C it
@@ -123,6 +123,15 @@ constexpr std::array<ProtectedCart, 7> kProtectedCarts{{
     //   $006626 / $00A0CE: $01 then $00 to $400000 around each act's start,
     //            each read back from $400002 in the same frame.
     {0x0000, 0x8EC8, 0x100000, {}, 0, false, true},
+    // King of Fighters '99, The (Taiwan) (En) (Unl), issue #69. Its loader
+    // ($1FD000, from the reset vector at $1FE014) reads the word at $A13000
+    // at $1FD0E2 and keeps the low nibble. 0 goes on to the game; every other
+    // value - $F from an unclaimed read - shows "auxiliary memory access
+    // failed" in Chinese and then jumps to $000000, runs the vector table as
+    // code into an illegal instruction at $000100, and loops for ever in the
+    // handler at $000126: a black screen. Nothing else in the image builds an
+    // $A130xx address, so this one answer is all it needs.
+    {0xDE3D, 0xDE3D, 0x300000, {{{0xA13000, 0x0000}}}, 1, false},
 }};
 
 // MULTICARTS THAT CHANGE GAME ON RESET (issue #61). No menu, and nothing in

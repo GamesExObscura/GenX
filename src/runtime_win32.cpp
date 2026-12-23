@@ -239,6 +239,16 @@ enum class InputDevice { keyboard, xinput, dinput, mouse };
 // device the cartridge was made for (GameGear::cartridge_device).
 enum class SmsDeviceChoice { automatic, control_pad, light_phaser, paddle, sports_pad };
 
+// Sega's Team Player, the adapter that puts four pads on one port (issue #70).
+// Automatic plugs it in when player 3 or 4 has a controller and the game was
+// made for it - see team_player_wanted - and only as a game starts or is
+// reset. The other three do it there and then.
+enum class TeamPlayerChoice { automatic, unplugged, port1, port2 };
+
+// Players 1 and 2 are the console's two ports. 3 and 4 exist only through a
+// Team Player.
+constexpr int kPlayerCount = 4;
+
 bool kind_is_light_gun(PadKind kind) {
     return kind == PadKind::justifier || kind == PadKind::menacer;
 }
@@ -360,6 +370,35 @@ struct PlayerInput {
 
 bool device_is_gamepad(InputDevice device) {
     return device == InputDevice::xinput || device == InputDevice::dinput;
+}
+
+// Whether a player can press anything on a PAD on this computer: a gamepad or
+// the mouse, or at least one pad button bound to a key. Players 2, 3 and 4
+// start out as a keyboard with no pad keys at all - see set_default_input. The
+// light-gun rows (trigger, reload) are bound to the mouse by default and do not
+// count: they say nothing about a pad.
+bool player_connected(const PlayerInput& input) {
+    if (input.device != InputDevice::keyboard) {
+        return true;
+    }
+    for (int i = 0; i < kPadButtonCount; ++i) {
+        const auto button = static_cast<PadButton>(i);
+        if (button != PadButton::gun_trigger && button != PadButton::gun_reload && input.keys[i] != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A Team Player's sockets take pads. A gun or the piano - from a saved profile,
+// or a settings file edited by hand - becomes an ordinary pad.
+void keep_to_pads(PlayerInput& input) {
+    if (input.kind != PadKind::three_button && input.kind != PadKind::six_button) {
+        input.kind = PadKind::three_button;
+    }
+    if (input.device == InputDevice::mouse) {
+        input.device = InputDevice::keyboard;
+    }
 }
 
 // --- hotkeys ---------------------------------------------------------------
@@ -594,6 +633,12 @@ struct RuntimeState {
     // System cartridge runs. Automatic plugs in the device the game was made
     // for - a Light Phaser or the paddle - and the pad for everything else.
     SmsDeviceChoice sms_port1 = SmsDeviceChoice::automatic;
+    // Emulation > Team Player adapter (issue #70).
+    TeamPlayerChoice team_player = TeamPlayerChoice::automatic;
+    // The port it went into when the running game started, or 0. Most games
+    // look for it once, at power-on. Put in or pulled out after that, it
+    // leaves player 1 with a pad the game does not read.
+    int team_player_port = 0;
     // The paddle's knob. Kept here, not read straight off the pointer, so the
     // pad's left and right can turn it as well: the mouse only moves it when
     // the mouse moves.
@@ -805,14 +850,14 @@ struct RuntimeState {
     bool mouse_left_down = false;
     bool mouse_right_down = false;
     bool mouse_middle_down = false;
-    // Two players' worth of bindings and what each is holding. Player 2 starts
+    // Every player's bindings and what each is holding. Players 2 to 4 start
     // unbound rather than sharing the keyboard with player 1 by default - a
     // silent collision on the same keys is worse than nothing happening.
-    std::array<PlayerInput, 2> players{};
+    std::array<PlayerInput, kPlayerCount> players{};
     // The saved profile each player last picked (or saved), shown selected in
     // the Input page the next time it opens. Empty means "(current)". A label
     // only: the bindings themselves are saved in full either way.
-    std::array<std::wstring, 2> profile_names{};
+    std::array<std::wstring, kPlayerCount> profile_names{};
     // Two people, one Game Gear.
     //
     // A Game Gear has no controller port: the pad is moulded into the machine.
@@ -830,15 +875,15 @@ struct RuntimeState {
 
     // What each player's pad was holding last frame, so only changes are sent
     // to the machine, and whether that pad is actually plugged in.
-    std::array<PadInput, 2> pad_previous{};
-    std::array<DIJOYSTATE2, 2> dinput_previous{};
-    std::array<bool, 2> pad_connected{};
+    std::array<PadInput, kPlayerCount> pad_previous{};
+    std::array<DIJOYSTATE2, kPlayerCount> dinput_previous{};
+    std::array<bool, kPlayerCount> pad_connected{};
     // Following a pad that moves. See find_moved_pad.
-    std::array<std::wstring, 2> dinput_pad_name{};
-    std::array<int, 2> pad_search_countdown{};
+    std::array<std::wstring, kPlayerCount> dinput_pad_name{};
+    std::array<int, kPlayerCount> pad_search_countdown{};
     // Frames until an Automatic player on the keyboard looks for a pad again
     // (twice a second, like pad_search_countdown).
-    std::array<int, 2> auto_search_countdown{};
+    std::array<int, kPlayerCount> auto_search_countdown{};
     std::array<Hotkey, kHkCount> hotkeys{};
     // Controller hotkeys (issue #52). The tracker says which are down and which
     // inputs they are keeping from the game; the previous readings are the
@@ -1911,13 +1956,14 @@ bool adopt_model_layout(PlayerInput& input, DiModel model) {
 
 // AUTOMATIC (issue #6): put an Automatic player on whatever is there. A pad the
 // player is already on stays theirs while it answers. Otherwise the first
-// XInput pad the other player isn't using, then the first DirectInput pad that
+// XInput pad no other player is using, then the first DirectInput pad that
 // is neither in use nor an XInput pad listed twice, then the keyboard. XInput
 // comes first because a pad that speaks it is laid out the same on every model.
 // The mouse is left alone: a light gun or the piano has the seat. Each model's
 // bindings live in their own array, so moving between devices loses nothing.
 // Returns true when the device or slot changed.
-bool resolve_automatic_device(PlayerInput& input, const PlayerInput& other) {
+bool resolve_automatic_device(std::array<PlayerInput, kPlayerCount>& players, int player) {
+    auto& input = players[static_cast<std::size_t>(player)];
     if (!input.automatic || input.device == InputDevice::mouse) {
         return false;
     }
@@ -1935,8 +1981,10 @@ bool resolve_automatic_device(PlayerInput& input, const PlayerInput& other) {
             return false;
         }
     }
-    const auto taken = [&other](InputDevice device, int slot) {
-        return other.device == device && other.pad_slot == slot;
+    const auto taken = [&players, &input](InputDevice device, int slot) {
+        return std::any_of(players.begin(), players.end(), [&](const PlayerInput& other) {
+            return &other != &input && other.device == device && other.pad_slot == slot;
+        });
     };
     const auto move_to = [&input](InputDevice device, int slot) {
         const bool changed = input.device != device || input.pad_slot != slot;
@@ -2025,6 +2073,13 @@ void set_default_input(RuntimeState& state) {
     set_default_dinput_bindings(p2);
     p2.pad_slot = 1;
 
+    // Players 3 and 4 the same: nobody there until someone picks something.
+    for (int player = 2; player < kPlayerCount; ++player) {
+        auto& more = state.players[player];
+        more = p2;
+        more.pad_slot = player;
+    }
+
     set_default_gun_bindings(p1);
     set_default_gun_bindings(p2);
 }
@@ -2050,6 +2105,9 @@ void apply_pad_button(RuntimeState& state, int player, PadButton button, bool pr
 mercury::genesis::ControllerPort& port_for_player(RuntimeState& state, int player);
 bool two_gun_mode(const RuntimeState& state);
 void forget_gun_devices(RuntimeState& state);
+void apply_port_kinds(RuntimeState& state);
+void announce_waiting_team_player(RuntimeState& state);
+bool netplay_owns_input(RuntimeState& state);
 
 // A PAD THAT MOVES. A player's controller is remembered by slot, and slots are
 // not stable. When another program takes a pad over - Steam Input, DS4Windows
@@ -2062,16 +2120,17 @@ void forget_gun_devices(RuntimeState& state);
 //
 // So: a DirectInput pad is followed by NAME, wherever it is listed. And while a
 // player's pad is missing altogether, other slots are checked (twice a second -
-// asking XInput about an empty slot is slow) for a connected pad the other
-// player is not using. DirectInput only takes a pad with the remembered name,
+// asking XInput about an empty slot is slow) for a connected pad no other
+// player is using. DirectInput only takes a pad with the remembered name,
 // since another model's buttons are numbered differently; XInput's layout is
 // the same for every pad, so any free one will do. The slot found is kept, and
 // saved with the settings.
 int find_moved_pad(const RuntimeState& state, int player) {
     const auto& input = state.players[player];
-    const auto& other = state.players[1 - player];
     const auto taken = [&](int slot) {
-        return other.device == input.device && other.pad_slot == slot;
+        return std::any_of(state.players.begin(), state.players.end(), [&](const PlayerInput& other) {
+            return &other != &input && other.device == input.device && other.pad_slot == slot;
+        });
     };
     if (input.device == InputDevice::xinput) {
         for (int slot = 0; slot < 4; ++slot) {
@@ -2109,7 +2168,8 @@ int find_moved_pad(const RuntimeState& state, int player) {
 // kept for the old device mean nothing for the new one.
 bool move_automatic_player(RuntimeState& state, int player) {
     auto& input = state.players[player];
-    if (!resolve_automatic_device(input, state.players[1 - player])) {
+    const bool had_controller = player_connected(input);
+    if (!resolve_automatic_device(state.players, player)) {
         return false;
     }
     state.pad_connected[player] = false;
@@ -2117,6 +2177,15 @@ bool move_automatic_player(RuntimeState& state, int player) {
     const auto& devices = dinput_devices();
     if (input.device == InputDevice::dinput && input.pad_slot < devices.count) {
         state.dinput_pad_name[player] = devices.name[static_cast<std::size_t>(input.pad_slot)];
+    }
+    // A pad for a player who had nothing: their port, or their socket in a Team
+    // Player, has been empty until now.
+    if (!had_controller && player_connected(input) && state.rom_loaded &&
+        state.machine == Machine::genesis && !netplay_owns_input(state)) {
+        apply_port_kinds(state);
+        if (player >= 2) {
+            announce_waiting_team_player(state);
+        }
     }
     return true;
 }
@@ -2318,11 +2387,11 @@ void sync_pad_hotkey_timer(RuntimeState& state) {
     }
 }
 
-// Read both players' pads and push any change through to the machine. Called
+// Read every player's pad and push any change through to the machine. Called
 // once a frame; edge-detected against the previous mask so a held button is not
 // re-sent every frame.
 void poll_gamepads(RuntimeState& state) {
-    for (int player = 0; player < 2; ++player) {
+    for (int player = 0; player < kPlayerCount; ++player) {
         auto& input = state.players[player];
         // Automatic (issue #6): a player who is not on a pad that answers
         // looks for one twice a second. Asking XInput about an empty slot is
@@ -2353,6 +2422,12 @@ void poll_gamepads(RuntimeState& state) {
                 }
                 state.pad_previous[player] = kPadInputNone;
             }
+            continue;
+        }
+        // Players 3 and 4 stay set up when their pads are put away, and asking
+        // XInput about an empty slot is slow - so look twice a second for a pad
+        // that is not there, not every frame.
+        if (player >= 2 && !state.pad_connected[player] && --state.pad_search_countdown[player] > 0) {
             continue;
         }
 
@@ -2503,6 +2578,22 @@ bool netplay_owns_input(RuntimeState& state) {
     return partner != nullptr && partner->netplay.active();
 }
 
+// A player's button, to wherever their pad is plugged in. With a Team Player
+// (issue #70) that is one of its sockets: all four players' in port 1, players
+// 2 to 4's in port 2. Without one, players 3 and 4 have nowhere to go.
+void set_player_button(RuntimeState& state, int player, mercury::genesis::Button button, bool pressed) {
+    using Kind = mercury::genesis::ControllerPort::Kind;
+    if (state.genesis.port1().kind() == Kind::team_player) {
+        state.genesis.port1().set_tap_button(player, button, pressed);
+    } else if (player > 0 && state.genesis.port2().kind() == Kind::team_player) {
+        state.genesis.port2().set_tap_button(player - 1, button, pressed);
+    } else if (player < 2) {
+        // Through port_for_player, so a light gun's own buttons reach port 2
+        // rather than the port its player number would suggest.
+        port_for_player(state, player).set_button(button, pressed);
+    }
+}
+
 void apply_pad_button(RuntimeState& state, int player, PadButton button, bool pressed) {
     // Player one's presses are recorded here whatever else happens to them,
     // because netplay needs to know what this person is holding and cannot ask
@@ -2556,10 +2647,7 @@ void apply_pad_button(RuntimeState& state, int player, PadButton button, bool pr
             }
             return;
         }
-        // Through port_for_player, so a light gun's own buttons reach port 2
-        // rather than the port its player number would suggest.
-        port_for_player(state, player)
-            .set_button(static_cast<mercury::genesis::Button>(button), pressed);
+        set_player_button(state, player, static_cast<mercury::genesis::Button>(button), pressed);
         return;
     }
     if (player < 0 || player > 1) {
@@ -2744,7 +2832,7 @@ void dump_video_state(RuntimeState& state) {
 // "delivered to nothing" separately from "delivered".
 int set_button_from_key(RuntimeState& state, WPARAM key, bool pressed) {
     int delivered = 0;
-    for (int player = 0; player < 2; ++player) {
+    for (int player = 0; player < kPlayerCount; ++player) {
         const auto& input = state.players[player];
         // A player on a controller plays on the controller. While a pad is
         // chosen the Input tab shows the PAD's bindings, so keyboard keys that
@@ -2795,23 +2883,75 @@ mercury::genesis::ControllerPort::Kind port_kind_of(PadKind kind) {
 
 void apply_port_kinds_for(RuntimeState& state, PadKind first, PadKind second);
 
-// Whether player 2 can press anything on a PAD on this computer: a gamepad or
-// the mouse, or at least one pad button bound to a key. Player 2 starts out as
-// a keyboard with no pad keys at all - see set_default_input. The light-gun
-// rows (trigger, reload) are bound to the mouse by default and do not count:
-// they say nothing about a pad.
-bool player_two_connected(const RuntimeState& state) {
-    const auto& p2 = state.players[1];
-    if (p2.device != InputDevice::keyboard) {
-        return true;
+// Whether there is room for a Team Player (issue #70). It needs the two seats
+// to be pads: a gun, the piano and the exercise box each want a port to
+// themselves. Netplay has two seats and no more.
+bool team_player_fits(RuntimeState& state) {
+    if (state.machine != Machine::genesis || state.genesis.wants_catalyst() ||
+        netplay_owns_input(state)) {
+        return false;
     }
-    for (int i = 0; i < kPadButtonCount; ++i) {
-        const auto button = static_cast<PadButton>(i);
-        if (button != PadButton::gun_trigger && button != PadButton::gun_reload && p2.keys[i] != 0) {
-            return true;
+    for (int player = 0; player < 2; ++player) {
+        const auto kind = state.players[player].kind;
+        if (kind != PadKind::three_button && kind != PadKind::six_button) {
+            return false;
         }
     }
-    return false;
+    return true;
+}
+
+// The port it should go into if the game started now, or 0 for none.
+int team_player_wanted(RuntimeState& state) {
+    if (state.team_player == TeamPlayerChoice::unplugged || !team_player_fits(state)) {
+        return 0;
+    }
+    switch (state.team_player) {
+        case TeamPlayerChoice::port1: return 1;
+        case TeamPlayerChoice::port2: return 2;
+        default: break;
+    }
+    // Only when there is someone to sit there. The games are fine with an
+    // adapter that nobody shares, but a player who never asked for one keeps
+    // the console exactly as it was.
+    return player_connected(state.players[2]) || player_connected(state.players[3])
+               ? state.genesis.team_player_port()
+               : 0;
+}
+
+// The port a Team Player IS in, or 0.
+int team_player_in(const RuntimeState& state) {
+    using Kind = mercury::genesis::ControllerPort::Kind;
+    if (state.machine != Machine::genesis || !state.rom_loaded) {
+        return 0;
+    }
+    return state.genesis.port1().kind() == Kind::team_player   ? 1
+           : state.genesis.port2().kind() == Kind::team_player ? 2
+                                                               : 0;
+}
+
+// A game is starting, or being reset: this is when the adapter goes in or out
+// (see RuntimeState::team_player_port). apply_port_kinds then does it.
+void seat_team_player(RuntimeState& state) { state.team_player_port = team_player_wanted(state); }
+
+// In port 1 it holds all four players, and port 2 is left empty: Gauntlet IV
+// takes player 4 from a pad in port 2 if it finds one there. In port 2 it holds
+// players 2 to 4, beside player 1's own pad.
+void plug_in_team_player(RuntimeState& state) {
+    using Kind = mercury::genesis::ControllerPort::Kind;
+    const int port = team_player_fits(state) ? state.team_player_port : 0;
+    if (port == 0) {
+        return;
+    }
+    auto& adapter = port == 1 ? state.genesis.port1() : state.genesis.port2();
+    for (int pad = 0; pad < mercury::genesis::ControllerPort::kTapPads; ++pad) {
+        const int player = port - 1 + pad;
+        const bool there = player < kPlayerCount && (player == 0 || player_connected(state.players[player]));
+        adapter.set_tap_pad(pad, there ? port_kind_of(state.players[player].kind) : Kind::none);
+    }
+    if (port == 1) {
+        state.genesis.port2().set_kind(Kind::none);
+    }
+    adapter.set_kind(Kind::team_player);
 }
 
 void apply_port_kinds(RuntimeState& state) {
@@ -2825,9 +2965,10 @@ void apply_port_kinds(RuntimeState& state) {
     // goes through apply_port_kinds_for, so it is untouched.
     using Kind = mercury::genesis::ControllerPort::Kind;
     const auto second = state.genesis.port2().kind();
-    if ((second == Kind::pad3 || second == Kind::pad6) && !player_two_connected(state)) {
+    if ((second == Kind::pad3 || second == Kind::pad6) && !player_connected(state.players[1])) {
         state.genesis.port2().set_kind(Kind::none);
     }
+    plug_in_team_player(state);
 }
 
 // Whether the HeartBeat Catalyst exercise box is on port 1 (issue #71).
@@ -2937,8 +3078,11 @@ void clear_all_buttons(RuntimeState& state) {
     if (state.machine == Machine::genesis) {
         using mercury::genesis::Button;
         for (int i = 0; i < static_cast<int>(Button::count); ++i) {
-            state.genesis.port1().set_button(static_cast<Button>(i), false);
-            state.genesis.port2().set_button(static_cast<Button>(i), false);
+            // Pad 0 is the port's own; the rest are a Team Player's.
+            for (int pad = 0; pad < mercury::genesis::ControllerPort::kTapPads; ++pad) {
+                state.genesis.port1().set_tap_button(pad, static_cast<Button>(i), false);
+                state.genesis.port2().set_tap_button(pad, static_cast<Button>(i), false);
+            }
         }
         return;
     }
@@ -3966,8 +4110,24 @@ void write_diagnostic_log(RuntimeState& state) {
                 out << "    Switch Pro   : " << reader->describe() << "\n";
             }
         }
-        for (int player = 0; player < 2; ++player) {
+        {
+            static const char* kChoices[] = {"Automatic", "Unplugged", "Port 1", "Port 2"};
+            const int in = team_player_in(state);
+            out << "team player      : " << kChoices[static_cast<int>(state.team_player)] << ", "
+                << (in == 0 ? std::string("not plugged in") : "in port " + std::to_string(in));
+            if (state.rom_loaded && state.machine == Machine::genesis) {
+                const int reads = state.genesis.team_player_port();
+                out << "; this game "
+                    << (reads == 0 ? std::string("was not made for one") : "wants it in port " + std::to_string(reads));
+            }
+            out << "\n";
+        }
+        for (int player = 0; player < kPlayerCount; ++player) {
             const auto& input = state.players[player];
+            if (player >= 2 && !player_connected(input)) {
+                out << "player " << (player + 1) << "         : not set up\n";
+                continue;
+            }
             static const char* kDeviceNames[] = {"keyboard", "XInput", "DirectInput", "mouse"};
             static const char* kKindNames[] = {"3-button", "6-button", "Justifier", "Menacer",
                                                "Miracle Piano"};
@@ -5286,6 +5446,11 @@ void load_settings(RuntimeState& state) {
                               : value == "paddle" ? SmsDeviceChoice::paddle
                               : value == "sports_pad" ? SmsDeviceChoice::sports_pad
                                                   : SmsDeviceChoice::automatic;
+        } else if (key == "team_player") {
+            state.team_player = value == "off"     ? TeamPlayerChoice::unplugged
+                                : value == "port1" ? TeamPlayerChoice::port1
+                                : value == "port2" ? TeamPlayerChoice::port2
+                                                   : TeamPlayerChoice::automatic;
         } else if (key == "view_scale") {
             const int scale = std::atoi(value.c_str());
             if (scale >= 0 && scale <= 4) {
@@ -5328,6 +5493,10 @@ void load_settings(RuntimeState& state) {
             state.profile_names[0] = widen(value);
         } else if (key == "profile_2") {
             state.profile_names[1] = widen(value);
+        } else if (key == "profile_3") {
+            state.profile_names[2] = widen(value);
+        } else if (key == "profile_4") {
+            state.profile_names[3] = widen(value);
         } else if (key == "netplay_nickname") {
             state.netplay_nickname = widen(value);
         } else if (key == "netplay_address") {
@@ -5371,20 +5540,20 @@ void load_settings(RuntimeState& state) {
             // The DirectInput pad this player was last reading, by name, so it
             // can be found again if Windows lists it in a different slot.
             const int player = key[3] - '1';
-            if (player >= 0 && player < 2) {
+            if (player >= 0 && player < kPlayerCount) {
                 state.dinput_pad_name[player] = widen(value);
             }
         } else if (key.rfind("pad", 0) == 0 && key.find("_kind") != std::string::npos) {
             const int player = key[3] - '1';
             const int kind = std::atoi(value.c_str());
-            if (player >= 0 && player < 2 && kind >= 0 &&
+            if (player >= 0 && player < kPlayerCount && kind >= 0 &&
                 kind <= static_cast<int>(PadKind::miracle_piano)) {
                 state.players[player].kind = static_cast<PadKind>(kind);
             }
         } else if (key.rfind("pad", 0) == 0 && key.find("_device") != std::string::npos) {
             const int player = key[3] - '1';
             const int device = std::atoi(value.c_str());
-            if (player >= 0 && player < 2 && device >= 0 &&
+            if (player >= 0 && player < kPlayerCount && device >= 0 &&
                 device <= static_cast<int>(InputDevice::mouse)) {
                 state.players[player].device = static_cast<InputDevice>(device);
                 // A file from before Automatic existed names a device and
@@ -5394,27 +5563,27 @@ void load_settings(RuntimeState& state) {
             }
         } else if (key.rfind("pad", 0) == 0 && key.find("_auto") != std::string::npos) {
             const int player = key[3] - '1';
-            if (player >= 0 && player < 2) {
+            if (player >= 0 && player < kPlayerCount) {
                 state.players[player].automatic = std::atoi(value.c_str()) != 0;
             }
         } else if (key.rfind("pad", 0) == 0 && key.find("_slot") != std::string::npos) {
             const int player = key[3] - '1';
             const int slot = std::atoi(value.c_str());
-            if (player >= 0 && player < 2 && slot >= 0 && slot < 4) {
+            if (player >= 0 && player < kPlayerCount && slot >= 0 && slot < 4) {
                 state.players[player].pad_slot = slot;
             }
         } else if (key.rfind("pad", 0) == 0 && key.find("_btn") != std::string::npos) {
             // padN_btnM=mask
             const int player = key[3] - '1';
             const int button = std::atoi(key.c_str() + key.find("_btn") + 4);
-            if (player >= 0 && player < 2 && button >= 0 && button < kPadButtonCount) {
+            if (player >= 0 && player < kPlayerCount && button >= 0 && button < kPadButtonCount) {
                 state.players[player].pad[button] =
                     static_cast<PadInput>(std::strtoul(value.c_str(), nullptr, 10));
             }
         } else if (key.rfind("pad", 0) == 0 && key.find("_dib") != std::string::npos) {
             const int player = key[3] - '1';
             const int button = std::atoi(key.c_str() + key.find("_dib") + 4);
-            if (player >= 0 && player < 2 && button >= 0 && button < kPadButtonCount) {
+            if (player >= 0 && player < kPlayerCount && button >= 0 && button < kPadButtonCount) {
                 state.players[player].dpad[button] =
                     static_cast<PadInput>(std::strtoul(value.c_str(), nullptr, 10));
             }
@@ -5422,7 +5591,7 @@ void load_settings(RuntimeState& state) {
             // padN_keyM=vk
             const int player = key[3] - '1';
             const int button = std::atoi(key.c_str() + key.find("_key") + 4);
-            if (player >= 0 && player < 2 && button >= 0 && button < kPadButtonCount) {
+            if (player >= 0 && player < kPlayerCount && button >= 0 && button < kPadButtonCount) {
                 state.players[player].keys[button] = static_cast<UINT>(std::atoi(value.c_str()));
             }
         } else if (key.rfind("hotkey", 0) == 0) {
@@ -5478,6 +5647,9 @@ void load_settings(RuntimeState& state) {
     for (auto& player : state.players) {
         set_default_gun_bindings(player);
     }
+    for (int player = 2; player < kPlayerCount; ++player) {
+        keep_to_pads(state.players[player]);
+    }
     finish_loading_window_rect(state);
 }
 
@@ -5507,6 +5679,12 @@ void save_settings(const RuntimeState& state) {
             : state.sms_port1 == SmsDeviceChoice::paddle       ? "paddle"
             : state.sms_port1 == SmsDeviceChoice::sports_pad   ? "sports_pad"
                                                                : "auto")
+        << "\n";
+    out << "team_player="
+        << (state.team_player == TeamPlayerChoice::unplugged ? "off"
+            : state.team_player == TeamPlayerChoice::port1   ? "port1"
+            : state.team_player == TeamPlayerChoice::port2   ? "port2"
+                                                             : "auto")
         << "\n";
     out << "view_scale=" << state.view_scale << "\n";
     out << "aspect=" << static_cast<int>(state.aspect) << "\n";
@@ -5559,6 +5737,8 @@ void save_settings(const RuntimeState& state) {
     // fresh each time hosting is offered.
     out << "profile_1=" << narrow(state.profile_names[0]) << "\n";
     out << "profile_2=" << narrow(state.profile_names[1]) << "\n";
+    out << "profile_3=" << narrow(state.profile_names[2]) << "\n";
+    out << "profile_4=" << narrow(state.profile_names[3]) << "\n";
     out << "netplay_nickname=" << narrow(state.netplay_nickname) << "\n";
     out << "netplay_address=" << narrow(state.netplay_address) << "\n";
     out << "netplay_port=" << state.netplay_port << "\n";
@@ -5577,7 +5757,7 @@ void save_settings(const RuntimeState& state) {
     // The Game Genie master switch. The codes themselves are per game and
     // live in their own files; this is the one "are cheats on at all" bit.
     out << "cheats_on=" << (state.cheats_on ? 1 : 0) << "\n";
-    for (int player = 0; player < 2; ++player) {
+    for (int player = 0; player < kPlayerCount; ++player) {
         const auto prefix = "pad" + std::to_string(player + 1);
         // What the player CHOSE, not what a window has temporarily plugged in.
         // Opening the Miracle Piano makes player two a piano on a mouse for as
@@ -6012,6 +6192,18 @@ void set_status(RuntimeState& state, std::wstring message) {
 // whatever was saved in any CD game since. So the card as it stands now is
 // put back over the state's copy, the way a real memory card stays in the
 // slot while the console is reset.
+//
+// THE TEAM PLAYER GOES BACK TOO, in or out as it was when the state was made
+// (Genesis::kMediaTeamPlayer), and stays that way until the next reset.
+void follow_loaded_team_player(RuntimeState& state) {
+    const int in = team_player_in(state);
+    if (in != state.team_player_port) {
+        state.team_player_port = in;
+        apply_port_kinds(state);
+        clear_all_buttons(state);
+    }
+}
+
 bool load_machine_state(RuntimeState& state, const std::vector<std::uint8_t>& blob,
                         std::string& error) {
     if (state.machine != Machine::genesis) {
@@ -6029,6 +6221,7 @@ bool load_machine_state(RuntimeState& state, const std::vector<std::uint8_t>& bl
         if (boxed) {
             state.genesis.port1().catalyst().set_clock(clock);
         }
+        follow_loaded_team_player(state);
         return true;
     }
     // Anything saved and not yet written goes out first: putting the card
@@ -6039,6 +6232,7 @@ bool load_machine_state(RuntimeState& state, const std::vector<std::uint8_t>& bl
         return false;
     }
     state.genesis.restore_battery(card);
+    follow_loaded_team_player(state);
     return true;
 }
 
@@ -6073,6 +6267,7 @@ void load_state_slot(RuntimeState& state, int slot) {
     std::vector<std::uint8_t> blob((std::istreambuf_iterator<char>(in)),
                                    std::istreambuf_iterator<char>());
     std::string error;
+    const int adapter = team_player_in(state);
     if (!load_machine_state(state, blob, error)) {
         MessageBoxW(state.window, widen(error).c_str(), L"GenX", MB_OK | MB_ICONERROR);
         return;
@@ -6081,7 +6276,15 @@ void load_state_slot(RuntimeState& state, int slot) {
     // was running, so the picture has to be re-read rather than assumed.
     state.pending_audio.clear();
     update_framebuffer(state);
-    set_status(state, L"state " + std::to_wstring(slot) + L" loaded");
+    const int adapter_now = team_player_in(state);
+    set_status(state, L"state " + std::to_wstring(slot) + L" loaded" +
+                          (adapter_now == adapter ? L""
+                           : adapter_now == 0     ? L" - it was made without the Team Player adapter, so that is "
+                                                    L"out until you reset the game"
+                                                  : L" - it was made with the Team Player adapter, so that is in"));
+    if (adapter_now != adapter) {
+        state.status_frames_remaining = 300;
+    }
     if (state.window != nullptr) {
         InvalidateRect(state.window, nullptr, FALSE);
     }
@@ -6294,6 +6497,13 @@ HMENU build_menu(RuntimeState& state) {
     AppendMenuW(sms_port, MF_STRING, IDM_SMS_PORT1_SPORTSPAD, L"&Sports Pad");
     AppendMenuW(emulation, MF_POPUP, reinterpret_cast<UINT_PTR>(sms_port),
                 L"&Master System controller");
+    HMENU team_player = CreatePopupMenu();
+    AppendMenuW(team_player, MF_STRING, IDM_TEAM_PLAYER_AUTO, L"&Automatic (by game)");
+    AppendMenuW(team_player, MF_STRING, IDM_TEAM_PLAYER_OFF, L"&Unplugged");
+    AppendMenuW(team_player, MF_STRING, IDM_TEAM_PLAYER_PORT1, L"Port &1");
+    AppendMenuW(team_player, MF_STRING, IDM_TEAM_PLAYER_PORT2, L"Port &2");
+    AppendMenuW(emulation, MF_POPUP, reinterpret_cast<UINT_PTR>(team_player),
+                L"&Team Player adapter");
     HMENU region = CreatePopupMenu();
     AppendMenuW(region, MF_STRING, IDM_EMU_REGION_AUTO, L"&Automatic (by game)");
     AppendMenuW(region, MF_STRING, IDM_EMU_REGION_USA, L"&USA (60 Hz)");
@@ -6743,6 +6953,12 @@ void sync_menu_state(const RuntimeState& state) {
                        : state.sms_port1 == SmsDeviceChoice::paddle       ? IDM_SMS_PORT1_PADDLE
                        : state.sms_port1 == SmsDeviceChoice::sports_pad   ? IDM_SMS_PORT1_SPORTSPAD
                                                                           : IDM_SMS_PORT1_AUTO,
+                       MF_BYCOMMAND);
+    CheckMenuRadioItem(state.menu, IDM_TEAM_PLAYER_AUTO, IDM_TEAM_PLAYER_PORT2,
+                       state.team_player == TeamPlayerChoice::unplugged ? IDM_TEAM_PLAYER_OFF
+                       : state.team_player == TeamPlayerChoice::port1   ? IDM_TEAM_PLAYER_PORT1
+                       : state.team_player == TeamPlayerChoice::port2   ? IDM_TEAM_PLAYER_PORT2
+                                                                        : IDM_TEAM_PLAYER_AUTO,
                        MF_BYCOMMAND);
     EnableMenuItem(state.menu, IDM_CD_32X,
                    MF_BYCOMMAND | (state.netplay.active() ? MF_GRAYED : MF_ENABLED));
@@ -7304,9 +7520,66 @@ void lend_catalyst_pad(RuntimeState& state) {
     input.kind = PadKind::six_button;
     if (input.device == InputDevice::mouse) {
         input.device = InputDevice::keyboard;
-        resolve_automatic_device(input, state.players[1]);
+        resolve_automatic_device(state.players, 0);
     }
     state.auto_pad_active = true;
+}
+
+// --- the Team Player (issue #70) ----------------------------------------------
+
+// Player 3 or 4 has a controller now, and the game was made for four, but it
+// started without the adapter.
+void announce_waiting_team_player(RuntimeState& state) {
+    if (state.team_player == TeamPlayerChoice::automatic && state.rom_loaded &&
+        team_player_wanted(state) != 0 && team_player_in(state) == 0) {
+        set_status(state, L"Reset the game to plug in the Team Player adapter for players 3 and 4");
+        state.status_frames_remaining = 300;
+    }
+}
+
+// Say that the adapter went in, and for how many. Part-way through a game it
+// may take a reset: some look for it once, at power-on.
+void announce_team_player(RuntimeState& state, bool game_running) {
+    const int port = team_player_in(state);
+    if (port == 0) {
+        return;
+    }
+    int players = 1;
+    for (int player = 1; player < kPlayerCount; ++player) {
+        players += player_connected(state.players[player]) ? 1 : 0;
+    }
+    set_status(state, L"Team Player adapter in port " + std::to_wstring(port) + L", " +
+                          std::to_wstring(players) + (players == 1 ? L" player" : L" players") +
+                          (game_running ? L" - reset the game if it does not notice"
+                                        : L" (Emulation > Team Player adapter)"));
+    state.status_frames_remaining = 300;
+}
+
+void choose_team_player(RuntimeState& state, TeamPlayerChoice choice) {
+    state.team_player = choice;
+    save_settings(state);
+    sync_menu_state(state);
+    if (!state.rom_loaded || state.machine != Machine::genesis || netplay_owns_input(state)) {
+        return;
+    }
+    if (choice == TeamPlayerChoice::automatic) {
+        announce_waiting_team_player(state);
+        return;
+    }
+    const int was = team_player_in(state);
+    seat_team_player(state);
+    apply_port_kinds(state);
+    const int now = team_player_in(state);
+    if (now == was) {
+        return;
+    }
+    // Whatever was held was held on a pad that has just moved.
+    clear_all_buttons(state);
+    if (now == 0) {
+        set_status(state, L"Team Player adapter unplugged");
+    } else {
+        announce_team_player(state, true);
+    }
 }
 
 void announce_catalyst(RuntimeState& state) {
@@ -7402,6 +7675,7 @@ void finish_loading_machine(RuntimeState& state, Machine machine,
     // A gun game gets its gun; the last game's gun, if it had one, goes.
     apply_auto_gun(state);
     lend_catalyst_pad(state);
+    seat_team_player(state);
     if (machine == Machine::genesis) {
         apply_port_kinds(state);
     }
@@ -7442,6 +7716,7 @@ void finish_loading_machine(RuntimeState& state, Machine machine,
     }
     announce_auto_gun(state);
     announce_catalyst(state);
+    announce_team_player(state, false);
     // Both halves of a Gear Link run the same cartridge, so opening one here
     // opens it on the other console too. Nothing to mirror without a file.
     if (!path.empty()) {
@@ -7600,7 +7875,12 @@ void restart_machine(RuntimeState& state, bool hard) {
     state.rewind_countdown = 0;
     if (state.machine == Machine::genesis) {
         // A reset clears the port back to its own default kind.
+        const int adapter = state.team_player_port;
+        seat_team_player(state);
         apply_port_kinds(state);
+        if (state.team_player_port != 0 && adapter == 0) {
+            announce_team_player(state, false);
+        }
     }
     update_framebuffer(state);
     sync_menu_state(state);
@@ -7756,13 +8036,16 @@ struct ConfigDraft {
     std::array<std::filesystem::path, kSaveFolderCount> save_folders{};
     std::filesystem::path bios_folder_32x{};
     std::filesystem::path bios_folder_segacd{};
-    std::array<PlayerInput, 2> players{};
+    std::array<PlayerInput, kPlayerCount> players{};
+    // The Input page has two panels: players 1 and 2 when this is 0, players 3
+    // and 4 when it is 2.
+    int first_shown = 0;
     // The Master System's port 1 (Emulation > Master System controller), which
     // player 1's dropdown also chooses - see PadKind::sms_light_phaser.
     SmsDeviceChoice sms_port1 = SmsDeviceChoice::automatic;
     // Which profile each player's dropdown names. Kept here with the bindings
     // so Cancel throws it away with them.
-    std::array<std::wstring, 2> profile_names{};
+    std::array<std::wstring, kPlayerCount> profile_names{};
     std::array<Hotkey, kHkCount> hotkeys{};
     // Controller hotkeys (issue #52), and binding one from player 1's pad on
     // the Hotkeys page: polled on a timer like the Input page's pad capture,
@@ -7792,7 +8075,7 @@ struct ConfigDraft {
     DIJOYSTATE2 capture_di_baseline{};
     // Whether each player's XInput slot currently answers. Cached rather than
     // polled during painting: asking about an empty slot is slow.
-    std::array<bool, 2> pad_present{};
+    std::array<bool, kPlayerCount> pad_present{};
 };
 
 constexpr UINT_PTR kPadCaptureTimer = 2;
@@ -7806,12 +8089,12 @@ constexpr int kAutomaticDeviceIndex = 4;
 // player changed device, so the bindings shown need redrawing.
 bool refresh_pad_presence(ConfigDraft& draft) {
     bool moved = false;
-    for (int player = 0; player < 2; ++player) {
+    for (int player = 0; player < kPlayerCount; ++player) {
         bool connected = false;
         auto& input = draft.players[player];
         // Not while that player is binding a button: the box would change
         // device under the press being waited for.
-        if (draft.capture_player != player && resolve_automatic_device(input, draft.players[1 - player])) {
+        if (draft.capture_player != player && resolve_automatic_device(draft.players, player)) {
             moved = true;
         }
         if (input.device == InputDevice::xinput) {
@@ -9298,6 +9581,8 @@ void end_netplay(RuntimeState& state) {
         state.netplay_seats_applied = false;
         state.netplay_seat_inputs = {};
         if (state.machine == Machine::genesis) {
+            // The session ran without an adapter, so the game has not seen it.
+            state.team_player_port = 0;
             apply_port_kinds(state);
         }
         clear_all_buttons(state);
@@ -9317,12 +9602,22 @@ void end_netplay(RuntimeState& state) {
 
 // --- the Input page proc ---------------------------------------------------
 
-// Both players' lists show the same profiles - a saved controller setup belongs
-// to whoever picks it, not to a fixed seat.
-void fill_profile_combo(HWND page, const std::wstring& select, int select_player = -1) {
+// The page's two panels, one under the other, and the player in each.
+struct InputPanel {
+    int label, kind, device, picture, profile, profile_save, profile_delete;
+};
+constexpr InputPanel kInputPanels[2] = {
+    {IDC_IN_P1_LABEL, IDC_IN_P1_KIND, IDC_IN_P1_DEVICE, IDC_IN_P1_PIC, IDC_IN_PROFILE,
+     IDC_IN_PROFILE_SAVE, IDC_IN_PROFILE_DELETE},
+    {IDC_IN_P2_LABEL, IDC_IN_P2_KIND, IDC_IN_P2_DEVICE, IDC_IN_P2_PIC, IDC_IN_P2_PROFILE,
+     IDC_IN_P2_PROFILE_SAVE, IDC_IN_P2_PROFILE_DELETE}};
+
+// Every panel lists the same profiles - a saved controller setup belongs to
+// whoever picks it, not to a fixed seat.
+void fill_profile_combo(HWND page, const std::wstring& select, int select_panel) {
     const auto names = list_profiles();
-    for (int player = 0; player < 2; ++player) {
-        const int id = player == 0 ? IDC_IN_PROFILE : IDC_IN_P2_PROFILE;
+    for (int panel = 0; panel < 2; ++panel) {
+        const int id = kInputPanels[panel].profile;
         HWND combo = GetDlgItem(page, id);
         if (combo == nullptr) {
             continue;
@@ -9330,7 +9625,7 @@ void fill_profile_combo(HWND page, const std::wstring& select, int select_player
         // The selection only moves for the player who asked. Refilling after a
         // save used to be able to drag the other player onto a profile they had
         // not chosen.
-        const bool mine = select_player < 0 || select_player == player;
+        const bool mine = select_panel == panel;
         // What was showing, so refilling after a save does not silently move
         // the OTHER player onto a different profile.
         wchar_t previous[128] = L"";
@@ -9368,9 +9663,10 @@ PadKind shown_kind(const ConfigDraft& draft, int player) {
 // Mouse and disabled rather than offering three devices that could never aim
 // one. Switching back to a pad puts the choice back to the keyboard.
 void sync_player_controls(HWND page, ConfigDraft& draft, int player) {
-    const int kind_id = player == 0 ? IDC_IN_P1_KIND : IDC_IN_P2_KIND;
-    const int device_id = player == 0 ? IDC_IN_P1_DEVICE : IDC_IN_P2_DEVICE;
-    const int pic_id = player == 0 ? IDC_IN_P1_PIC : IDC_IN_P2_PIC;
+    const auto& panel = kInputPanels[player - draft.first_shown];
+    const int kind_id = panel.kind;
+    const int device_id = panel.device;
+    const int pic_id = panel.picture;
     auto& input = draft.players[player];
     const PadKind shown = shown_kind(draft, player);
     // A Master System device's trigger or button is an ordinary binding on
@@ -9390,7 +9686,7 @@ void sync_player_controls(HWND page, ConfigDraft& draft, int player) {
         input.device = InputDevice::keyboard;
         // Back from a gun or the piano: an Automatic player takes the pad
         // that is there now, not on the next status tick.
-        resolve_automatic_device(input, draft.players[1 - player]);
+        resolve_automatic_device(draft.players, player);
     }
     SendDlgItemMessageW(page, kind_id, CB_SETCURSEL, static_cast<WPARAM>(shown), 0);
     // Automatic shows as Automatic whatever it has picked; the line under the
@@ -9409,14 +9705,14 @@ void sync_player_controls(HWND page, ConfigDraft& draft, int player) {
 // know which box the pointer is over.
 WNDPROC g_pad_pic_original = nullptr;
 
-int pad_pic_player(HWND control) {
-    return GetDlgCtrlID(control) == IDC_IN_P2_PIC ? 1 : 0;
+int pad_pic_player(HWND control, const ConfigDraft& draft) {
+    return draft.first_shown + (GetDlgCtrlID(control) == IDC_IN_P2_PIC ? 1 : 0);
 }
 
 int pad_pic_hit(HWND control, const ConfigDraft& draft, POINT at) {
     RECT client{};
     GetClientRect(control, &client);
-    const int player = pad_pic_player(control);
+    const int player = pad_pic_player(control, draft);
     const auto kind = shown_kind(draft, player);
     const auto& art = pad_art(draft.state->instance, kind);
     const auto layout = input_layout(client, kind, art);
@@ -9438,7 +9734,7 @@ bool capture_mouse_button(ConfigDraft& draft, HWND control, UINT key) {
         return false;
     }
     const int player = draft.capture_player;
-    if (player < 0 || player > 1) {
+    if (player < 0 || player >= kPlayerCount) {
         return false;
     }
     end_capture();
@@ -9457,7 +9753,7 @@ LRESULT CALLBACK pad_pic_proc(HWND control, UINT message, WPARAM wparam, LPARAM 
     if (draft == nullptr) {
         return CallWindowProcW(g_pad_pic_original, control, message, wparam, lparam);
     }
-    const int player = pad_pic_player(control);
+    const int player = pad_pic_player(control, *draft);
     switch (message) {
         case WM_MOUSEMOVE: {
             const POINT at{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
@@ -9466,13 +9762,14 @@ LRESULT CALLBACK pad_pic_proc(HWND control, UINT message, WPARAM wparam, LPARAM 
                 // The other panel only needs repainting if IT was the one
                 // showing a highlight. Repainting both on every mouse move was
                 // twice the work for nothing.
-                const bool other_was_hovered = draft->hover_player == (1 - player);
+                const bool other_was_hovered = draft->hover_player >= 0 && draft->hover_player != player;
                 draft->hover_player = row >= 0 ? player : -1;
                 draft->hover_row = row;
                 InvalidateRect(control, nullptr, FALSE);
                 if (other_was_hovered) {
-                    InvalidateRect(GetDlgItem(page, player == 0 ? IDC_IN_P2_PIC : IDC_IN_P1_PIC),
-                                   nullptr, FALSE);
+                    const bool lower = GetDlgCtrlID(control) == IDC_IN_P2_PIC;
+                    InvalidateRect(GetDlgItem(page, lower ? IDC_IN_P1_PIC : IDC_IN_P2_PIC), nullptr,
+                                   FALSE);
                 }
             }
             TRACKMOUSEEVENT track{sizeof(TRACKMOUSEEVENT), TME_LEAVE, control, 0};
@@ -9548,7 +9845,7 @@ LRESULT CALLBACK pad_pic_proc(HWND control, UINT message, WPARAM wparam, LPARAM 
 }
 
 void draw_pad_picture(const ConfigDraft& draft, DRAWITEMSTRUCT* item) {
-    const int player = item->CtlID == IDC_IN_P2_PIC ? 1 : 0;
+    const int player = draft.first_shown + (item->CtlID == IDC_IN_P2_PIC ? 1 : 0);
     const auto& input = draft.players[player];
     const PadKind shown = shown_kind(draft, player);
     const auto& art = pad_art(draft.state->instance, shown);
@@ -9639,14 +9936,19 @@ void draw_pad_picture(const ConfigDraft& draft, DRAWITEMSTRUCT* item) {
                                    (!model.empty() ? (L" (" + model + L")") : std::wstring());
         const std::wstring text = present ? (which + L": connected") : (which + L": not found");
         DrawTextW(dc, text.c_str(), -1, &status, DT_CENTER | DT_SINGLELINE);
-    } else if (automatic_shown) {
+    } else if (automatic_shown || (player >= 2 && !player_connected(input))) {
         RECT status = client;
         status.left = layout.art.left;
         status.right = layout.art.right;
         status.top = layout.art.bottom - 14;
         SetTextColor(dc, dim_text);
-        DrawTextW(dc, L"Automatic: no controller found, using the keyboard", -1, &status,
-                  DT_CENTER | DT_SINGLELINE);
+        // Players 3 and 4 have no keys to fall back on until someone sets some.
+        DrawTextW(dc,
+                  player_connected(input) || player < 2
+                      ? L"Automatic: no controller found, using the keyboard"
+                  : automatic_shown ? L"Automatic: no controller found"
+                                    : L"Nobody here: choose a controller above",
+                  -1, &status, DT_CENTER | DT_SINGLELINE);
     }
 
     // The Master System devices: what the mouse does, and that this is port 1
@@ -9770,6 +10072,81 @@ void draw_pad_picture(const ConfigDraft& draft, DRAWITEMSTRUCT* item) {
     DeleteDC(buffer);
 }
 
+// The line at the foot of the page. One line each: the box is a single line
+// high, and a string that wraps is a string whose second half is invisible.
+const wchar_t* input_page_note(const ConfigDraft& draft) {
+    RuntimeState* state = draft.state;
+    if (draft.first_shown == 0) {
+        // What player two actually does, which depends on the machine and on
+        // the cartridge. Worth saying here rather than leaving someone to bind
+        // a second pad and wonder why nothing happens.
+        if (state == nullptr || state->machine != Machine::game_gear) {
+            return L"Player 2 is the Mega Drive's second controller port.";
+        }
+        return shared_pad_game(*state)
+                   ? L"For Micro Machines games, player 1 steers on the d-pad and "
+                     L"player 2 drives with A and B. Active now."
+                   : L"For Micro Machines games, player 1 steers on the d-pad and "
+                     L"player 2 drives with A and B.";
+    }
+    // And the same for players 3 and 4, who need the right game.
+    if (state == nullptr || !state->rom_loaded || state->machine != Machine::genesis) {
+        return L"Players 3 and 4 need a game made for Sega's Team Player adapter.";
+    }
+    if (team_player_in(*state) != 0) {
+        return L"Sega's Team Player adapter is plugged in for this game.";
+    }
+    return state->genesis.team_player_port() != 0
+               ? L"This game was made for Sega's Team Player: add a controller here, then reset it."
+               : L"This game was not made for Sega's Team Player, so players 3 and 4 do nothing in it.";
+}
+
+// Turn the two panels to players 1 and 2, or to 3 and 4.
+void show_players(HWND page, ConfigDraft& draft, int first) {
+    // A box waiting for a press belongs to a player who is about to go.
+    if (draft.capture_player >= 0) {
+        KillTimer(page, kPadCaptureTimer);
+        end_capture();
+        draft.capture_from_pad = false;
+        draft.capture_player = -1;
+        draft.capture_row = -1;
+    }
+    draft.hover_player = -1;
+    draft.hover_row = -1;
+    draft.first_shown = first;
+    for (int panel = 0; panel < 2; ++panel) {
+        const int player = first + panel;
+        const auto& ids = kInputPanels[panel];
+        SetDlgItemTextW(page, ids.label, (L"Player " + std::to_wstring(player + 1)).c_str());
+        SendDlgItemMessageW(page, ids.kind, CB_RESETCONTENT, 0, 0);
+        // In PadKind order: the selection index IS the kind. A Team Player's
+        // sockets take pads only, and the Master System's devices go in port 1,
+        // so only player 1 offers them.
+        for (const auto kind : {PadKind::three_button, PadKind::six_button, PadKind::justifier,
+                                PadKind::menacer, PadKind::miracle_piano, PadKind::sms_light_phaser,
+                                PadKind::sms_paddle}) {
+            const bool pad = kind == PadKind::three_button || kind == PadKind::six_button;
+            if (pad || (player < 2 && (player == 0 || !kind_is_sms_device(kind)))) {
+                SendDlgItemMessageW(page, ids.kind, CB_ADDSTRING, 0,
+                                    reinterpret_cast<LPARAM>(pad_kind_name(kind)));
+            }
+        }
+        // The profile they last picked, not "(current)" every time - the user's
+        // report, 2026-10-03: P1 chosen, OK pressed, and the dialog reopened
+        // saying (current). A remembered profile whose file has since gone
+        // falls back to (current) and is forgotten.
+        auto& profile = draft.profile_names[player];
+        fill_profile_combo(page, profile.empty() ? L"(current)" : profile, panel);
+        if (SendDlgItemMessageW(page, ids.profile, CB_GETCURSEL, 0, 0) <= 0) {
+            profile.clear();
+        }
+        sync_player_controls(page, draft, player);
+    }
+    SetDlgItemTextW(page, IDC_IN_P2_NOTE, input_page_note(draft));
+    SetDlgItemTextW(page, IDC_IN_OTHER_PLAYERS,
+                    first == 0 ? L"Players 3 and 4..." : L"Players 1 and 2...");
+}
+
 INT_PTR CALLBACK input_page_proc(HWND page, UINT message, WPARAM wparam, LPARAM lparam) {
     auto* draft = reinterpret_cast<ConfigDraft*>(GetWindowLongPtrW(page, GWLP_USERDATA));
     switch (message) {
@@ -9782,21 +10159,6 @@ INT_PTR CALLBACK input_page_proc(HWND page, UINT message, WPARAM wparam, LPARAM 
             // Then Automatic, at kAutomaticDeviceIndex.
             static const wchar_t* devices[] = {L"Keyboard", L"XInput", L"DirectInput", L"Mouse",
                                                L"Automatic"};
-            for (const int id : {IDC_IN_P1_KIND, IDC_IN_P2_KIND}) {
-                // In PadKind order: the selection index IS the kind.
-                for (const auto kind : {PadKind::three_button, PadKind::six_button,
-                                        PadKind::justifier, PadKind::menacer,
-                                        PadKind::miracle_piano}) {
-                    SendDlgItemMessageW(page, id, CB_ADDSTRING, 0,
-                                        reinterpret_cast<LPARAM>(pad_kind_name(kind)));
-                }
-            }
-            // The Master System's devices go in port 1, so only player 1 offers
-            // them - after the rest, still in PadKind order.
-            for (const auto kind : {PadKind::sms_light_phaser, PadKind::sms_paddle}) {
-                SendDlgItemMessageW(page, IDC_IN_P1_KIND, CB_ADDSTRING, 0,
-                                    reinterpret_cast<LPARAM>(pad_kind_name(kind)));
-            }
             for (const int id : {IDC_IN_P1_DEVICE, IDC_IN_P2_DEVICE}) {
                 for (const auto* name : devices) {
                     SendDlgItemMessageW(page, id, CB_ADDSTRING, 0,
@@ -9809,42 +10171,12 @@ INT_PTR CALLBACK input_page_proc(HWND page, UINT message, WPARAM wparam, LPARAM 
                     SetWindowLongPtrW(pic, GWLP_WNDPROC,
                                       reinterpret_cast<LONG_PTR>(pad_pic_proc)));
             }
-            // What player two actually does, which depends on the machine and
-            // on the cartridge. Worth saying here rather than leaving someone
-            // to bind a second pad and wonder why nothing happens.
-            {
-                // One line each. The box is a single line high, and a string
-                // that wraps is a string whose second half is invisible.
-                const wchar_t* note =
-                    L"Player 2 is the Mega Drive's second controller port.";
-                if (init->state != nullptr && init->state->machine == Machine::game_gear) {
-                    note = shared_pad_game(*init->state)
-                               ? L"For Micro Machines games, player 1 steers on the d-pad and "
-                                 L"player 2 drives with A and B. Active now."
-                               : L"For Micro Machines games, player 1 steers on the d-pad and "
-                                 L"player 2 drives with A and B.";
-                }
-                SetDlgItemTextW(page, IDC_IN_P2_NOTE, note);
-            }
-            // Each player's dropdown opens on the profile they last picked, not
-            // on "(current)" every time - the user's report, 2026-10-03: P1
-            // chosen, OK pressed, and the dialog reopened saying (current).
-            // A remembered profile whose file has since gone falls back to
-            // (current) and is forgotten.
-            for (int player = 0; player < 2; ++player) {
-                fill_profile_combo(page, init->profile_names[player], player);
-                const int combo_id = player == 0 ? IDC_IN_PROFILE : IDC_IN_P2_PROFILE;
-                if (SendDlgItemMessageW(page, combo_id, CB_GETCURSEL, 0, 0) <= 0) {
-                    init->profile_names[player].clear();
-                }
-            }
             refresh_pad_presence(*init);
             // Half a second is often enough to notice a pad being plugged in
             // while the dialog is open, and rare enough that polling an empty
             // slot costs nothing worth measuring.
             SetTimer(page, kPadStatusTimer, 500, nullptr);
-            sync_player_controls(page, *init, 0);
-            sync_player_controls(page, *init, 1);
+            show_players(page, *init, 0);
             return TRUE;
         }
         case WM_CTLCOLORDLG:
@@ -9942,16 +10274,14 @@ INT_PTR CALLBACK input_page_proc(HWND page, UINT message, WPARAM wparam, LPARAM 
             draft->capture_player = -1;
             draft->capture_row = -1;
             if (player >= 0 && row >= 0 && key != VK_ESCAPE) {
-                // A key already used by the OTHER player's pad is taken away
+                // A key already used by ANOTHER player's pad is taken away
                 // from it: two pads on one key would both fire, which is never
                 // what was meant.
-                const int other = 1 - player;
-                for (int index = 0; index < kPadButtonCount; ++index) {
-                    if (draft->players[other].keys[index] == key) {
-                        draft->players[other].keys[index] = 0;
-                    }
-                    if (index != row && draft->players[player].keys[index] == key) {
-                        draft->players[player].keys[index] = 0;
+                for (int owner = 0; owner < kPlayerCount; ++owner) {
+                    for (int index = 0; index < kPadButtonCount; ++index) {
+                        if ((owner != player || index != row) && draft->players[owner].keys[index] == key) {
+                            draft->players[owner].keys[index] = 0;
+                        }
                     }
                 }
                 draft->players[player].keys[row] = key;
@@ -9966,9 +10296,13 @@ INT_PTR CALLBACK input_page_proc(HWND page, UINT message, WPARAM wparam, LPARAM 
             }
             const int control = LOWORD(wparam);
             const int notification = HIWORD(wparam);
+            if (control == IDC_IN_OTHER_PLAYERS && notification == BN_CLICKED) {
+                show_players(page, *draft, draft->first_shown == 0 ? 2 : 0);
+                return TRUE;
+            }
             if (notification == CBN_SELCHANGE &&
                 (control == IDC_IN_P1_KIND || control == IDC_IN_P2_KIND)) {
-                const int player = control == IDC_IN_P2_KIND ? 1 : 0;
+                const int player = draft->first_shown + (control == IDC_IN_P2_KIND ? 1 : 0);
                 const auto chosen = SendDlgItemMessageW(page, control, CB_GETCURSEL, 0, 0);
                 if (chosen != CB_ERR) {
                     const auto kind = static_cast<PadKind>(chosen);
@@ -9991,7 +10325,7 @@ INT_PTR CALLBACK input_page_proc(HWND page, UINT message, WPARAM wparam, LPARAM 
             }
             if (notification == CBN_SELCHANGE &&
                 (control == IDC_IN_P1_DEVICE || control == IDC_IN_P2_DEVICE)) {
-                const int player = control == IDC_IN_P2_DEVICE ? 1 : 0;
+                const int player = draft->first_shown + (control == IDC_IN_P2_DEVICE ? 1 : 0);
                 const auto chosen = SendDlgItemMessageW(page, control, CB_GETCURSEL, 0, 0);
                 if (chosen != CB_ERR) {
                     auto& input = draft->players[player];
@@ -10002,7 +10336,7 @@ INT_PTR CALLBACK input_page_proc(HWND page, UINT message, WPARAM wparam, LPARAM 
                         if (input.device == InputDevice::mouse) {
                             input.device = InputDevice::keyboard;
                         }
-                        resolve_automatic_device(input, draft->players[1 - player]);
+                        resolve_automatic_device(draft->players, player);
                     } else {
                         input.automatic = false;
                         input.device = static_cast<InputDevice>(chosen);
@@ -10016,13 +10350,13 @@ INT_PTR CALLBACK input_page_proc(HWND page, UINT message, WPARAM wparam, LPARAM 
                 }
                 return TRUE;
             }
-            // Both players' profile rows, which differ only by which player
+            // Both panels' profile rows, which differ only by which player
             // they read and write.
-            for (int player = 0; player < 2; ++player) {
-                const int combo_id = player == 0 ? IDC_IN_PROFILE : IDC_IN_P2_PROFILE;
-                const int save_id = player == 0 ? IDC_IN_PROFILE_SAVE : IDC_IN_P2_PROFILE_SAVE;
-                const int delete_id =
-                    player == 0 ? IDC_IN_PROFILE_DELETE : IDC_IN_P2_PROFILE_DELETE;
+            for (int panel = 0; panel < 2; ++panel) {
+                const int player = draft->first_shown + panel;
+                const int combo_id = kInputPanels[panel].profile;
+                const int save_id = kInputPanels[panel].profile_save;
+                const int delete_id = kInputPanels[panel].profile_delete;
                 const auto selected_name = [&]() {
                     const auto chosen = SendDlgItemMessageW(page, combo_id, CB_GETCURSEL, 0, 0);
                     wchar_t name[128] = L"";
@@ -10037,6 +10371,9 @@ INT_PTR CALLBACK input_page_proc(HWND page, UINT message, WPARAM wparam, LPARAM 
                     const auto name = selected_name();
                     if (!name.empty()) {
                         load_profile(name, draft->players[player]);
+                        if (player >= 2) {
+                            keep_to_pads(draft->players[player]);
+                        }
                         sync_player_controls(page, *draft, player);
                     }
                     // Remembered for next time, (current) included.
@@ -10045,15 +10382,14 @@ INT_PTR CALLBACK input_page_proc(HWND page, UINT message, WPARAM wparam, LPARAM 
                 }
                 if (control == save_id && notification == BN_CLICKED) {
                     std::wstring name;
-                    if (prompt_for_name(page, *draft->state,
-                                        player == 0 ? L"Name for player 1's controller setup:"
-                                                    : L"Name for player 2's controller setup:",
-                                        name)) {
+                    const auto prompt =
+                        L"Name for player " + std::to_wstring(player + 1) + L"'s controller setup:";
+                    if (prompt_for_name(page, *draft->state, prompt.c_str(), name)) {
                         // Say so on failure. This used to return silently, so a
                         // profile that did not save looked exactly like one
                         // that did.
                         if (save_profile(name, draft->players[player])) {
-                            fill_profile_combo(page, name, player);
+                            fill_profile_combo(page, name, panel);
                             draft->profile_names[player] = name;
                         } else {
                             MessageBoxW(page, L"That profile could not be saved.", L"GenX",
@@ -10067,14 +10403,14 @@ INT_PTR CALLBACK input_page_proc(HWND page, UINT message, WPARAM wparam, LPARAM 
                     if (!name.empty()) {
                         std::error_code ignored;
                         std::filesystem::remove(profiles_directory() / (name + L".txt"), ignored);
-                        fill_profile_combo(page, L"(current)", player);
+                        fill_profile_combo(page, L"(current)", panel);
                         draft->profile_names[player].clear();
-                        // The other player may have had the same one selected;
-                        // its dropdown has just lost it too.
-                        const int other = 1 - player;
-                        const int other_combo = other == 0 ? IDC_IN_PROFILE : IDC_IN_P2_PROFILE;
-                        if (SendDlgItemMessageW(page, other_combo, CB_GETCURSEL, 0, 0) <= 0) {
-                            draft->profile_names[other].clear();
+                        // Another player may have had the same one selected; the
+                        // dropdowns have just lost it too.
+                        for (auto& other : draft->profile_names) {
+                            if (other == name) {
+                                other.clear();
+                            }
                         }
                     }
                     return TRUE;
@@ -10222,7 +10558,7 @@ INT_PTR CALLBACK configure_proc(HWND dialog, UINT message, WPARAM wparam, LPARAM
                     // A player who picked a different pad (or a different kind of
                     // pad) in the dialog chose THAT pad: forget the one being
                     // followed by name, or the poll would follow it straight back.
-                    for (int player = 0; player < 2; ++player) {
+                    for (int player = 0; player < kPlayerCount; ++player) {
                         if (draft->players[player].device != state.players[player].device ||
                             draft->players[player].pad_slot != state.players[player].pad_slot) {
                             state.dinput_pad_name[player].clear();
@@ -10249,6 +10585,7 @@ INT_PTR CALLBACK configure_proc(HWND dialog, UINT message, WPARAM wparam, LPARAM
                     forget_gun_devices(state);
                     if (state.rom_loaded && state.machine == Machine::genesis) {
                         apply_port_kinds(state);
+                        announce_waiting_team_player(state);
                     }
                     save_settings(state);
                     refresh_menu_hotkeys(state);
@@ -13971,6 +14308,18 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
                     return 0;
                 case IDM_SMS_PORT1_SPORTSPAD:
                     choose_sms_port1(*state, SmsDeviceChoice::sports_pad);
+                    return 0;
+                case IDM_TEAM_PLAYER_AUTO:
+                    choose_team_player(*state, TeamPlayerChoice::automatic);
+                    return 0;
+                case IDM_TEAM_PLAYER_OFF:
+                    choose_team_player(*state, TeamPlayerChoice::unplugged);
+                    return 0;
+                case IDM_TEAM_PLAYER_PORT1:
+                    choose_team_player(*state, TeamPlayerChoice::port1);
+                    return 0;
+                case IDM_TEAM_PLAYER_PORT2:
+                    choose_team_player(*state, TeamPlayerChoice::port2);
                     return 0;
                 case IDM_EMU_REGION_AUTO:
                     set_region_override(*state, 0);

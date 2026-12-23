@@ -23,6 +23,19 @@
   themselves; no real one was available to compare with, so how fast the
   speed and pulse change is GenX's own choice. Netplay works, with both
   sides on this version.
+- **Four players on one console, with Sega's Team Player adapter** (issue
+  #70). Set up a controller or keys for player 3 or 4 under **Configure →
+  Input → Players 3 and 4...** and GenX plugs the adapter in when a game that
+  was made for it starts or is reset: Gauntlet IV, Mega Bomberman, NBA Jam,
+  NBA Action, Columns III, ATP Tour Championship Tennis, NFL Quarterback Club
+  and about thirty more, on cartridge, 32X and Sega CD. It goes in the port
+  the game expects, which is port 1 for nearly all of them. Other games never
+  see it. **Emulation → Team Player adapter** can unplug it or put it in a
+  port by hand.
+  A save state puts the adapter back the way it was when the state was made,
+  because many games look for it only once, at power-on.
+  Electronic Arts' older sports games use EA's own 4 Way Play adapter, which
+  is a different device and is not covered. Netplay is still two players.
 
 ### Fixed
 

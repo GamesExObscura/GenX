@@ -29,7 +29,7 @@ public:
     // never do anything. The Konami Justifier took its place - that is what
     // Lethal Enforcers, Lethal Enforcers II and Snatcher use, and those are the
     // gun games that draw no crosshair of their own.
-    enum class Kind : std::uint8_t { none, pad3, pad6, menacer, justifier, miracle_piano, heartbeat_catalyst };
+    enum class Kind : std::uint8_t { none, pad3, pad6, menacer, justifier, miracle_piano, heartbeat_catalyst, team_player };
 
     // A light gun is aimed at the screen, so anything that would hide or grab
     // the mouse pointer has to leave it alone.
@@ -38,11 +38,25 @@ public:
     }
 
     void reset() noexcept;
-    void set_kind(Kind kind) noexcept { kind_ = kind; }
+    void set_kind(Kind kind) noexcept;
     [[nodiscard]] Kind kind() const noexcept { return kind_; }
 
     void set_button(Button button, bool pressed) noexcept;
     [[nodiscard]] bool is_pressed(Button button) const noexcept;
+
+    // SEGA'S TEAM PLAYER (issue #70): four pads on one port. Pad 0 is the
+    // port's own (set_button above); 1-3 are the other three sockets. Each
+    // is a three- or six-button pad or nothing at all, and a game is told
+    // which.
+    static constexpr int kTapPads = 4;
+    void set_tap_pad(int pad, Kind kind) noexcept;
+    [[nodiscard]] Kind tap_pad(int pad) const noexcept;
+    void set_tap_button(int pad, Button button, bool pressed) noexcept;
+    [[nodiscard]] bool tap_pressed(int pad, Button button) const noexcept;
+    // Diagnostic: how many times a game started reading the adapter, and how
+    // many of those it read to the last button of the last pad.
+    [[nodiscard]] std::uint64_t tap_starts() const noexcept { return tap_starts_; }
+    [[nodiscard]] std::uint64_t tap_completions() const noexcept { return tap_completions_; }
 
     // Where a light gun is pointed, in the VDP's own pixel coordinates, and
     // whether it is pointed at the screen at all. Off screen the gun never
@@ -223,6 +237,11 @@ private:
     [[nodiscard]] std::uint8_t bank_value(std::uint32_t phase, bool th_high) const noexcept;
     [[nodiscard]] std::uint8_t menacer_value() const noexcept;
     [[nodiscard]] std::uint8_t justifier_value() const noexcept;
+    [[nodiscard]] std::uint8_t tap_lines() const noexcept;
+    void update_tap() noexcept;
+    [[nodiscard]] int tap_last_step() const noexcept;
+    [[nodiscard]] std::uint8_t tap_nibble(int step) const noexcept;
+    [[nodiscard]] std::uint8_t tap_value() const noexcept;
 
   public:
     // The TH line's latched state, not the buttons: which half of the pad the
@@ -233,6 +252,17 @@ private:
         ar(control_);
         ar(th_high_);
         ar(th_edges_);
+    }
+    // The Team Player's place in its conversation. Apart from the above, and
+    // only in a state made with one plugged in (Genesis::kMediaTeamPlayer).
+    template <typename Archive>
+    void visit_tap_state(Archive& ar) {
+        ar(tap_step_);
+        ar(tap_seen_);
+        if constexpr (Archive::loading()) {
+            tap_step_ = tap_step_ > kTapStepLimit ? kTapStepLimit : tap_step_;
+            tap_seen_ &= 0x60;
+        }
     }
 
   private:
@@ -249,6 +279,16 @@ private:
     bool gun2_start_ = false;
     bool aim_on_screen_ = false;
     std::array<bool, static_cast<std::size_t>(Button::count)> pressed_{};
+    // The Team Player: what is in each socket, what sockets 1-3 are holding,
+    // how many nibbles into its sequence the game is, and TH and TR as the
+    // adapter last saw them (bits 6 and 5).
+    static constexpr std::uint8_t kTapStepLimit = 31;
+    std::array<Kind, kTapPads> tap_kinds_{Kind::pad3, Kind::pad3, Kind::pad3, Kind::pad3};
+    std::array<std::array<bool, static_cast<std::size_t>(Button::count)>, kTapPads - 1> tap_pressed_{};
+    std::uint8_t tap_step_ = 0;
+    std::uint8_t tap_seen_ = 0x60;
+    std::uint64_t tap_starts_ = 0;
+    std::uint64_t tap_completions_ = 0;
     std::uint8_t data_ = 0x00;
     std::uint8_t control_ = 0x00;
     MiraclePiano piano_{};

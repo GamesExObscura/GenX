@@ -530,6 +530,7 @@ Genesis::LoadResult Genesis::load_cd(const std::filesystem::path& disc,
     cartridge_ = Cartridge{};
     cd_mode_ = true;
     wants_catalyst_ = false;
+    team_player_port_ = team_player_port_of(segacd_->disc().header());
     cd_attached_ = false;
     t5740_board_ = false;
     realtec_board_ = false;
@@ -733,6 +734,7 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
         wants_catalyst_ = std::string_view(reinterpret_cast<const char*>(image.data()), image.size())
                               .find(kHello) != std::string_view::npos;
     }
+    team_player_port_ = team_player_port_of(cartridge_.rom());
     // The SF-004 board, by the product code in the header.
     sf004_board_ = cartridge_.header().serial.find("SF-004") != std::string::npos;
     if (const char* e = std::getenv("MERCURY_NO_REALTEC"); e != nullptr && e[0] != '0') {
@@ -874,6 +876,40 @@ std::uint32_t Genesis::map_rom(std::uint32_t address) const noexcept {
         address |= static_cast<std::uint32_t>(or_bank_) << 15;
     }
     return rom_banks_[(address >> 19) & 0x07] | (address & 0x7FFFF);
+}
+
+// WHICH GAMES GET A TEAM PLAYER, AND WHERE (issue #70). The header says so: at
+// $190 it lists the controllers the game was made for by letter, J for the pad
+// first, and 4 is the Team Player. Of the 38 in the library that say it, 33
+// take players 1 to 4 from the adapter in port 1, and several of those leave
+// player 1 with no pad at all when it is in port 2 instead. The rest:
+//   ATP Tour and Columns III want player 1 on port 1's own pad and players 2
+//     to 4 on an adapter in port 2 - ATP Tour shows a picture of it - and with
+//     the adapter in port 1, players 2 to 4 do nothing;
+//   Madden NFL 98 and NHL 98 say 4 and have no code for it. Player 1 is dead
+//     with one plugged in;
+//   Onslaught's header is not laid out like the others, and does not mean it;
+//   Jeopardy! on Sega CD says 4 and no J. It reads both ports as plain pads,
+//     and whoever's port has the adapter in it cannot play.
+// And Gauntlet IV has it without saying so.
+int Genesis::team_player_port_of(const std::vector<std::uint8_t>& image) noexcept {
+    if (image.size() < 0x200) {
+        return 0;
+    }
+    const auto field = [&image](std::size_t at, std::size_t size) {
+        return std::string_view(reinterpret_cast<const char*>(image.data()) + at, size);
+    };
+    const auto serial = field(0x180, 14);
+    const auto is = [&serial](std::string_view code) { return serial.find(code) != std::string_view::npos; };
+    if (is("T-48123")) {  // Gauntlet IV
+        return 1;
+    }
+    const auto devices = field(0x190, 16);
+    if (devices[0] != 'J' || devices.find('4') == std::string_view::npos ||
+        is("T-172196") || is("T-172176")) {  // Madden NFL 98, NHL 98
+        return 0;
+    }
+    return is("T-23056") || is("MK-1234") ? 2 : 1;  // Columns III, ATP Tour
 }
 
 // Realtec's board (issue #30): a ROM whose last 8KB starts with a 68000
@@ -2445,6 +2481,10 @@ std::uint8_t Genesis::state_media() const noexcept {
     if (sf004_board_) {
         media |= kMediaSf004;
     }
+    if (port1_.kind() == ControllerPort::Kind::team_player ||
+        port2_.kind() == ControllerPort::Kind::team_player) {
+        media |= kMediaTeamPlayer;
+    }
     return media;
 }
 
@@ -2561,6 +2601,44 @@ std::vector<std::uint8_t> Genesis::save_state_blob() const {
     return blob;
 }
 
+std::uint8_t Genesis::team_player_ports() const noexcept {
+    return static_cast<std::uint8_t>((port1_.kind() == ControllerPort::Kind::team_player ? 1 : 0) |
+                                     (port2_.kind() == ControllerPort::Kind::team_player ? 2 : 0));
+}
+
+void Genesis::put_team_players(std::uint8_t ports) noexcept {
+    using Kind = ControllerPort::Kind;
+    const auto is_pad = [](Kind kind) { return kind == Kind::pad3 || kind == Kind::pad6; };
+    const auto pad_or_3 = [&is_pad](Kind kind) { return is_pad(kind) ? kind : Kind::pad3; };
+    if (ports == team_player_ports()) {
+        return;
+    }
+    // Out first: the pads go from its sockets to the ports, player 2's from
+    // the second socket if port 2 was left empty for an adapter in port 1.
+    if (port2_.kind() == Kind::team_player) {
+        port2_.set_kind(pad_or_3(port2_.tap_pad(0)));
+    }
+    if (port1_.kind() == Kind::team_player) {
+        if (port2_.kind() == Kind::none) {
+            port2_.set_kind(port1_.tap_pad(1));
+        }
+        port1_.set_kind(pad_or_3(port1_.tap_pad(0)));
+    }
+    // Then in, and the pads from the ports to its sockets.
+    if ((ports & 1) != 0 && is_pad(port1_.kind())) {
+        port1_.set_tap_pad(0, port1_.kind());
+        if ((ports & 2) == 0 && is_pad(port2_.kind())) {
+            port1_.set_tap_pad(1, port2_.kind());
+            port2_.set_kind(Kind::none);
+        }
+        port1_.set_kind(Kind::team_player);
+    }
+    if ((ports & 2) != 0 && is_pad(port2_.kind())) {
+        port2_.set_tap_pad(0, port2_.kind());
+        port2_.set_kind(Kind::team_player);
+    }
+}
+
 void Genesis::sanitize_loaded() noexcept {
     // Bank registers hold whole 512KB banks, 0-255, and slot 0 never moves -
     // the same values a write to $A130F3-FF can produce, and no others.
@@ -2651,7 +2729,7 @@ bool Genesis::load_state_blob(const std::vector<std::uint8_t>& blob, std::string
             error = "save state is truncated or corrupt";
             return false;
         }
-    } else if (state_media() != 0) {
+    } else if ((state_media() & ~kMediaInPorts) != 0) {
         // A version 4 state never held the SVP, the 32X or the Sega CD, so it
         // cannot put this machine back where it was.
         error = "save state is from a build that could not save this game's extra hardware";

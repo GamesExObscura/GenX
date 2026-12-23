@@ -154,6 +154,12 @@
 #define IDM_SMS_PORT1_PHASER 40542
 #define IDM_SMS_PORT1_PADDLE 40543
 #define IDM_SMS_PORT1_SPORTSPAD 40545
+// Emulation > Team Player adapter (issue #70). Consecutive, for
+// CheckMenuRadioItem.
+#define IDM_TEAM_PLAYER_AUTO 40560
+#define IDM_TEAM_PLAYER_OFF 40561
+#define IDM_TEAM_PLAYER_PORT1 40562
+#define IDM_TEAM_PLAYER_PORT2 40563
 // Emulation > Plug in light guns by game (Mega Drive / Sega CD).
 #define IDM_EMU_AUTO_GUN 40544
 // Emulation > Region (issue #35): which console a cartridge runs on.
@@ -285,6 +291,8 @@
 // Explains what player 2 does on a Game Gear, which is nothing at all except
 // on the two games that share one console between two people.
 #define IDC_IN_P2_NOTE 393
+// Turns the page's two panels from players 1 and 2 to 3 and 4, and back.
+#define IDC_IN_OTHER_PLAYERS 394
 
 // A one-line text prompt, used to name an input profile.
 #define IDD_NAME 390

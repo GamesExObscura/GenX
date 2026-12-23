@@ -47,6 +47,8 @@ GenX does not come with any games or BIOS files. You need your own.
 - **Automatic** controller choice: GenX uses whatever pad is plugged in, and the
   keyboard when there's none.
 - 3-button and 6-button pads, with a saved controller profile for each player.
+- **Up to four players** with Sega's Team Player adapter, in the games made for
+  it. Give player 3 or 4 a controller and GenX plugs the adapter in by itself.
 - Master System Light Phaser, Paddle Control and Sports Pad, played with the
   mouse.
 - **Light guns.** The Menacer and the Justifier are aimed with the mouse. Two
@@ -144,6 +146,13 @@ otherwise these keys:
 
 **Player 2:** uses controller 2, with no keyboard keys set until you choose
 some.
+
+**Players 3 and 4** are not set up until you choose a controller or keys for
+them, with **Configure → Input → Players 3 and 4...** They work in games made
+for Sega's Team Player adapter, such as Gauntlet IV, Mega Bomberman and NBA
+Jam. If a game is already running, reset it afterwards. A few games refuse
+some of their modes while the adapter is in (Double Dribble's Playoff, for
+one): choose **Emulation → Team Player adapter → Unplugged** and reset.
 
 | Action | Key |
 |---|---|

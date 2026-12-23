@@ -295,6 +295,13 @@ private:
     // Whether the cartridge is one of the four made for the HeartBeat
     // Catalyst exercise box (issue #71), which do nothing at all without it.
     [[nodiscard]] bool wants_catalyst() const noexcept { return wants_catalyst_; }
+    // The port the running game reads Sega's Team Player in (issue #70), or 0
+    // for a game that has no use for one - nearly all of them, and to those
+    // the adapter looks like a pad with left and right held down.
+    [[nodiscard]] int team_player_port() const noexcept { return team_player_port_; }
+    // The same, from an image that has the usual header at $100: a ROM, or
+    // the start of a disc.
+    [[nodiscard]] static int team_player_port_of(const std::vector<std::uint8_t>& image) noexcept;
     // The test for that board, on the ROM image alone.
     [[nodiscard]] static bool is_realtec_image(const std::vector<std::uint8_t>& rom) noexcept;
     // Raw bytes, no header - the same shape every other emulator's .srm has.
@@ -355,6 +362,15 @@ private:
     // The SF-004 board's registers (issue #72), at the very end as well: only
     // a cartridge that has the board carries them.
     static constexpr std::uint8_t kMediaSf004 = 0x10;
+    // A Team Player (issue #70): which port it is in and how far the game is
+    // through reading it, at the very end. Many games look for the adapter
+    // once, at power-on, and from then on read player 1 where they found it
+    // or did not. So a load puts it back the way it was when the state was
+    // made, in or out - otherwise player 1's pad does nothing afterwards.
+    static constexpr std::uint8_t kMediaTeamPlayer = 0x20;
+    // Things in the controller ports. An old state that knows nothing of them
+    // can still put the console itself back.
+    static constexpr std::uint8_t kMediaInPorts = kMediaCatalyst | kMediaTeamPlayer;
 
     template <typename Archive>
     void visit_state(Archive& ar, std::uint32_t version, std::uint8_t media) {
@@ -446,6 +462,17 @@ private:
         if ((media & kMediaSf004) != 0) {
             ar(sf004_);
         }
+        if ((media & kMediaTeamPlayer) != 0) {
+            std::uint8_t ports = team_player_ports();
+            ar(ports);
+            if constexpr (Archive::loading()) {
+                put_team_players(ports);
+            }
+            port1_.visit_tap_state(ar);
+            port2_.visit_tap_state(ar);
+        } else if constexpr (Archive::loading()) {
+            put_team_players(0);
+        }
         if constexpr (Archive::loading()) {
             sanitize_loaded();
         }
@@ -457,6 +484,11 @@ private:
     void sanitize_loaded() noexcept;
 
   private:
+    // The ports a Team Player is in: bit 0 port 1, bit 1 port 2. And making
+    // it so, when a state is loaded: it takes the place of a pad, and a pad
+    // takes its place. Nothing else in a port is moved.
+    [[nodiscard]] std::uint8_t team_player_ports() const noexcept;
+    void put_team_players(std::uint8_t ports) noexcept;
     template <typename Archive>
     void visit_media_blocks(Archive& ar, std::uint8_t media) {
         if ((media & kMediaSvp) != 0) {
@@ -640,6 +672,7 @@ private:
     // saved: it only has to keep going up.
     std::uint64_t io_clock_ = 0;
     bool wants_catalyst_ = false;
+    int team_player_port_ = 0;
     std::uint64_t z80_reset_asserts_ = 0;
     std::uint32_t z80_reset_last_frame_ = 0;
     void note_z80_reset_asserted() noexcept;

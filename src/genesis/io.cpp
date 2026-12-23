@@ -14,6 +14,11 @@ constexpr std::size_t index_of(Button button) noexcept {
 
 void ControllerPort::reset() noexcept {
     pressed_.fill(false);
+    for (auto& pad : tap_pressed_) {
+        pad.fill(false);
+    }
+    tap_step_ = 0;
+    tap_seen_ = 0x60;
     data_ = 0x00;
     control_ = 0x00;
     th_high_ = true;
@@ -36,6 +41,134 @@ bool ControllerPort::is_pressed(Button button) const noexcept {
         return false;
     }
     return pressed_[index_of(button)];
+}
+
+void ControllerPort::set_kind(Kind kind) noexcept {
+    // An adapter plugged in now starts from the lines as they are now.
+    if (kind == Kind::team_player && kind_ != Kind::team_player) {
+        tap_seen_ = tap_lines();
+        tap_step_ = (tap_seen_ & 0x40) != 0 ? 0 : 1;
+    }
+    kind_ = kind;
+}
+
+void ControllerPort::set_tap_pad(int pad, Kind kind) noexcept {
+    if (pad < 0 || pad >= kTapPads) {
+        return;
+    }
+    // The sockets take pads. Anything else reads as an empty one.
+    tap_kinds_[static_cast<std::size_t>(pad)] =
+        kind == Kind::pad3 || kind == Kind::pad6 ? kind : Kind::none;
+}
+
+ControllerPort::Kind ControllerPort::tap_pad(int pad) const noexcept {
+    return pad < 0 || pad >= kTapPads ? Kind::none : tap_kinds_[static_cast<std::size_t>(pad)];
+}
+
+void ControllerPort::set_tap_button(int pad, Button button, bool pressed) noexcept {
+    if (pad == 0) {
+        set_button(button, pressed);
+    } else if (pad > 0 && pad < kTapPads && button != Button::count) {
+        tap_pressed_[static_cast<std::size_t>(pad - 1)][index_of(button)] = pressed;
+    }
+}
+
+bool ControllerPort::tap_pressed(int pad, Button button) const noexcept {
+    if (pad == 0) {
+        return is_pressed(button);
+    }
+    return pad > 0 && pad < kTapPads && button != Button::count &&
+           tap_pressed_[static_cast<std::size_t>(pad - 1)][index_of(button)];
+}
+
+// TH and TR as the adapter sees them: what the console drives, and high for
+// a pin it has left as an input.
+std::uint8_t ControllerPort::tap_lines() const noexcept {
+    return static_cast<std::uint8_t>(((data_ & control_) | ~control_) & 0x60);
+}
+
+// THE TEAM PLAYER'S CONVERSATION, worked out from the drivers in the games:
+// NBA Jam's, and the one of Sega's that Columns III, Mega Bomberman, NBA
+// Action '94 and Tiny Toon Adventures: Acme All-Stars share. The adapter
+// sends four bits at a time. TH high is the start; TH low begins; and from
+// there every change of TR asks for the next four, which are there when TL
+// has followed TR. In order:
+//   3, then F with TH low    what the adapter is (a pad cannot answer so)
+//   0, 0
+//   one for each socket      0 a three-button pad, 1 a six-button one, F empty
+//   each pad in turn         right left down up, start A C B, and from a
+//                            six-button pad mode X Y Z; low is pressed.
+//                            An empty socket has none of these.
+// NBA Jam compares the first four with $030F0000 as one number and turns the
+// adapter down on anything else.
+void ControllerPort::update_tap() noexcept {
+    const std::uint8_t lines = tap_lines();
+    const auto changed = static_cast<std::uint8_t>(lines ^ tap_seen_);
+    if (changed == 0) {
+        return;
+    }
+    tap_seen_ = lines;
+    if ((lines & 0x40) != 0) {
+        tap_step_ = 0;
+    } else if ((changed & 0x40) != 0) {
+        tap_step_ = 1;
+    } else if (tap_step_ < kTapStepLimit) {
+        ++tap_step_;
+        if (tap_step_ == 2) {
+            ++tap_starts_;
+        }
+        if (tap_step_ == tap_last_step()) {
+            ++tap_completions_;
+        }
+    }
+}
+
+// The step that carries the last pad's last buttons.
+int ControllerPort::tap_last_step() const noexcept {
+    int step = 7;
+    for (const Kind kind : tap_kinds_) {
+        step += kind == Kind::pad6 ? 3 : kind == Kind::pad3 ? 2 : 0;
+    }
+    return step;
+}
+
+std::uint8_t ControllerPort::tap_nibble(int step) const noexcept {
+    if (step < 4) {
+        return step == 0 ? 0x03 : step == 1 ? 0x0F : 0x00;
+    }
+    if (step < 8) {
+        const Kind kind = tap_kinds_[static_cast<std::size_t>(step - 4)];
+        return kind == Kind::pad3 ? 0x00 : kind == Kind::pad6 ? 0x01 : 0x0F;
+    }
+    static constexpr Button kBits[3][4] = {
+        {Button::up, Button::down, Button::left, Button::right},
+        {Button::b, Button::c, Button::a, Button::start},
+        {Button::z, Button::y, Button::x, Button::mode},
+    };
+    int left = step - 8;
+    for (int pad = 0; pad < kTapPads; ++pad) {
+        const Kind kind = tap_kinds_[static_cast<std::size_t>(pad)];
+        const int nibbles = kind == Kind::pad6 ? 3 : kind == Kind::pad3 ? 2 : 0;
+        if (left >= nibbles) {
+            left -= nibbles;
+            continue;
+        }
+        std::uint8_t value = 0x0F;
+        for (int bit = 0; bit < 4; ++bit) {
+            if (tap_pressed(pad, kBits[left][bit])) {
+                value = static_cast<std::uint8_t>(value & ~(1u << bit));
+            }
+        }
+        return value;
+    }
+    return 0x0F;  // past the last pad
+}
+
+std::uint8_t ControllerPort::tap_value() const noexcept {
+    // TL follows TR, whatever TH is doing: before Gauntlet IV starts, it lets
+    // TR fall with TH high and waits, for ever if need be, for TL to fall too.
+    const bool acknowledge = (tap_seen_ & 0x20) != 0;
+    return static_cast<std::uint8_t>(0x60 | (acknowledge ? 0x10 : 0x00) | tap_nibble(tap_step_));
 }
 
 void ControllerPort::write_control(std::uint8_t value) noexcept {
@@ -62,6 +195,9 @@ void ControllerPort::write_data(std::uint8_t value) noexcept {
 // TH only means anything when the pin is configured as an output. A game that
 // leaves it as an input sees a pad stuck in its TH-high bank.
 void ControllerPort::update_th() noexcept {
+    if (kind_ == Kind::team_player) {
+        update_tap();
+    }
     const bool th_is_output = (control_ & 0x40) != 0;
     const bool new_th = th_is_output ? ((data_ & 0x40) != 0) : true;
     // A TH RELEASED WHILE LOW IS STILL LOW FOR A MOMENT. An input floats up,
@@ -233,6 +369,12 @@ std::uint8_t ControllerPort::read_data() const noexcept {
         ++read_log_[th_high_ ? 0 : 1][result];
         return result;
     }
+    if (kind_ == Kind::team_player) {
+        ++reads_;
+        const auto result = static_cast<std::uint8_t>((data_ & control_) | (tap_value() & ~control_));
+        ++read_log_[(tap_seen_ & 0x40) != 0 ? 0 : 1][result];
+        return result;
+    }
     // The counter saturates at four, so it is the phase directly - no modulo.
     // Phase four answers like phase zero, which is what the mapping below does
     // by falling through.
@@ -303,6 +445,7 @@ std::string ControllerPort::describe() const {
             : kind_ == Kind::justifier ? "Justifier"
             : kind_ == Kind::miracle_piano ? "Miracle Piano"
             : kind_ == Kind::heartbeat_catalyst ? "HeartBeat Catalyst"
+            : kind_ == Kind::team_player ? "Team Player"
                                        : "3-button pad");
     if (kind_ != Kind::none) {
         out << " [";

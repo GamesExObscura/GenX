@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <algorithm>
 #include <array>
+#include <sstream>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -119,6 +120,60 @@ std::string script_letters_at(int frame) {
     return held;
 }
 
+// MERCURY_INPUT_SCRIPT_B, _C and _D: the same format again, for the other
+// three pads of a Team Player (issue #70, MERCURY_PORT1=tap or
+// MERCURY_PORT2=tap). Its first pad is the port's own.
+void apply_tap_scripts(mercury::genesis::Genesis& machine, int frame) {
+    using mercury::genesis::Button;
+    using Kind = mercury::genesis::ControllerPort::Kind;
+    static const auto scripts = [] {
+        std::array<std::vector<std::pair<int, std::string>>, 3> all;
+        const char* names[3] = {"MERCURY_INPUT_SCRIPT_B", "MERCURY_INPUT_SCRIPT_C", "MERCURY_INPUT_SCRIPT_D"};
+        for (int pad = 0; pad < 3; ++pad) {
+            const char* e = std::getenv(names[pad]);
+            std::stringstream text(e == nullptr ? "" : e);
+            std::string piece;
+            while (std::getline(text, piece, ',')) {
+                const auto colon = piece.find(':');
+                if (colon != std::string::npos) {
+                    all[pad].emplace_back(std::atoi(piece.substr(0, colon).c_str()), piece.substr(colon + 1));
+                }
+            }
+        }
+        return all;
+    }();
+    static constexpr std::pair<char, Button> kLetters[] = {
+        {'u', Button::up}, {'d', Button::down}, {'l', Button::left}, {'r', Button::right},
+        {'a', Button::a},  {'b', Button::b},    {'c', Button::c},    {'s', Button::start},
+        {'x', Button::x},  {'y', Button::y},    {'z', Button::z},    {'m', Button::mode}};
+    for (auto* port : {&machine.port1(), &machine.port2()}) {
+        if (port->kind() != Kind::team_player) continue;
+        for (int pad = 0; pad < 3; ++pad) {
+            std::string held;
+            for (const auto& step : scripts[pad]) {
+                if (step.first > frame) break;
+                held = step.second;
+            }
+            for (const auto& [letter, button] : kLetters) {
+                port->set_tap_button(pad + 1, button, held.find(letter) != std::string::npos);
+            }
+        }
+    }
+}
+
+// How the game got on with a Team Player, if one is plugged in.
+void print_tap(const mercury::genesis::Genesis& machine) {
+    int number = 1;
+    for (const auto* port : {&machine.port1(), &machine.port2()}) {
+        if (port->kind() == mercury::genesis::ControllerPort::Kind::team_player) {
+            std::printf("team player in port %d: started %llu, read to the end %llu\n", number,
+                        static_cast<unsigned long long>(port->tap_starts()),
+                        static_cast<unsigned long long>(port->tap_completions()));
+        }
+        ++number;
+    }
+}
+
 // A cartridge, or a Sega CD disc image. Discs are told apart by extension -
 // .cue, .iso, .chd - or, for a .bin, by being a raw or cooked CD sector rather
 // than a cartridge. "segacd" alone boots the BIOS with no disc.
@@ -129,26 +184,63 @@ bool is_disc_image(const std::filesystem::path& path) {
     return mercury::segacd::Disc::is_disc_image(path);
 }
 
+void apply_port_options(mercury::genesis::Genesis& machine) {
+    // MERCURY_PORT1=pad3|pad6|catalyst|tap|none: what is plugged into port 1,
+    // over what the cartridge asked for. pad3 on one of the HeartBeat
+    // games is the console without the exercise box (issue #71).
+    if (const char* e = std::getenv("MERCURY_PORT1"); e != nullptr && *e != '\0') {
+        using Kind = mercury::genesis::ControllerPort::Kind;
+        const std::string name(e);
+        machine.port1().set_kind(name == "catalyst" ? Kind::heartbeat_catalyst
+                                 : name == "tap"    ? Kind::team_player
+                                 : name == "pad6"   ? Kind::pad6
+                                 : name == "none"   ? Kind::none
+                                                    : Kind::pad3);
+        std::printf("port 1: %s\n", machine.port1().describe().c_str());
+    }
+    // MERCURY_PORT2: the same for port 2. MERCURY_TAP_PADS=<four letters>:
+    // what is in a Team Player's sockets, 3, 6 or - for each (3333).
+    if (const char* e = std::getenv("MERCURY_PORT2"); e != nullptr && *e != '\0') {
+        using Kind = mercury::genesis::ControllerPort::Kind;
+        const std::string name(e);
+        machine.port2().set_kind(name == "tap"    ? Kind::team_player
+                                 : name == "pad6" ? Kind::pad6
+                                 : name == "none" ? Kind::none
+                                                  : Kind::pad3);
+        std::printf("port 2: %s\n", machine.port2().describe().c_str());
+    }
+    // MERCURY_TEAM_PLAYER=1: a Team Player where this game wants one, set
+    // up as the window does it for four players; =2 only says where.
+    if (const char* e = std::getenv("MERCURY_TEAM_PLAYER"); e != nullptr && *e != '0') {
+        using Kind = mercury::genesis::ControllerPort::Kind;
+        const int port = machine.team_player_port();
+        std::printf("team player port: %d\n", port);
+        if (*e == '1' && port != 0) {
+            machine.port1().set_kind(port == 1 ? Kind::team_player : Kind::pad3);
+            machine.port2().set_kind(port == 1 ? Kind::none : Kind::team_player);
+        }
+    }
+    if (const char* e = std::getenv("MERCURY_TAP_PADS"); e != nullptr) {
+        using Kind = mercury::genesis::ControllerPort::Kind;
+        for (int pad = 0; pad < 4 && e[pad] != '\0'; ++pad) {
+            const Kind kind = e[pad] == '6' ? Kind::pad6 : e[pad] == '3' ? Kind::pad3 : Kind::none;
+            machine.port1().set_tap_pad(pad, kind);
+            machine.port2().set_tap_pad(pad, kind);
+        }
+    }
+}
+
 mercury::genesis::Genesis::LoadResult load_image(mercury::genesis::Genesis& machine,
                                                  const std::filesystem::path& rom) {
     const bool bios_only = rom == "segacd";
     if (!bios_only && !is_disc_image(rom)) {
         auto loaded = machine.load_rom(rom);
-        // MERCURY_PORT1=pad3|pad6|catalyst|none: what is plugged into port 1,
-        // over what the cartridge asked for. pad3 on one of the HeartBeat
-        // games is the console without the exercise box (issue #71).
+        if (loaded.loaded) {
+            apply_port_options(machine);
+        }
         // MERCURY_CATALYST_IN=<file>: the box's memory and clock, as the
         // window keeps them. MERCURY_CATALYST_OUT writes the file at the end
         // of a run that dumps pictures.
-        if (const char* e = std::getenv("MERCURY_PORT1"); loaded.loaded && e != nullptr && *e != '\0') {
-            using Kind = mercury::genesis::ControllerPort::Kind;
-            const std::string name(e);
-            machine.port1().set_kind(name == "catalyst" ? Kind::heartbeat_catalyst
-                                     : name == "pad6"   ? Kind::pad6
-                                     : name == "none"   ? Kind::none
-                                                        : Kind::pad3);
-            std::printf("port 1: %s\n", machine.port1().describe().c_str());
-        }
         if (const char* e = std::getenv("MERCURY_CATALYST_IN"); loaded.loaded && e != nullptr && *e != '\0') {
             std::ifstream in(e, std::ios::binary);
             const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)),
@@ -224,6 +316,7 @@ mercury::genesis::Genesis::LoadResult load_image(mercury::genesis::Genesis& mach
     }
     auto result = machine.load_cd(bios_only ? std::filesystem::path() : rom, bios);
     if (result.loaded) {
+        apply_port_options(machine);
         result.message += machine.thirtytwox_plugged() ? "\n32X: plugged in" : "\n32X: unplugged";
     }
     return result;
@@ -2968,8 +3061,89 @@ void dump_screen_state(const mercury::genesis::Vdp& vdp, const std::filesystem::
 // still influences the future, the two fingerprints differ. A state that is
 // missing a field usually still loads and still looks right for a second or
 // two, which is exactly why "it loaded fine" is not evidence.
+// MERCURY_STATE_PLUG=1 with --state-check: a state made without a Team Player
+// loaded with one plugged in, and the other way round (issue #70). A game that
+// looked for the adapter at power-on goes on believing what it found then, so
+// player 1's pad may no longer be where the game reads it. Prints, for each
+// way, whether pressing player 1's buttons after the load still does anything,
+// and whether the game plays on as it did when nobody presses anything.
+int run_state_plug_check(const std::filesystem::path& rom, int save_at) {
+    using mercury::genesis::Button;
+    using Kind = mercury::genesis::ControllerPort::Kind;
+    const auto plug = [](mercury::genesis::Genesis& machine, bool in) {
+        const int port = machine.team_player_port();
+        // The same question about the exercise box (issue #71).
+        if (machine.wants_catalyst()) {
+            machine.port1().set_kind(in ? Kind::heartbeat_catalyst : Kind::pad3);
+            return;
+        }
+        machine.port1().set_kind(in && port == 1 ? Kind::team_player : Kind::pad3);
+        machine.port2().set_kind(!in ? Kind::pad3 : port == 1 ? Kind::none : Kind::team_player);
+    };
+    static constexpr std::pair<char, Button> kLetters[] = {
+        {'u', Button::up}, {'d', Button::down}, {'l', Button::left}, {'r', Button::right},
+        {'a', Button::a},  {'b', Button::b},    {'c', Button::c},    {'s', Button::start}};
+    struct Result { std::uint64_t idle = 0; bool alive = false; bool loaded = false; };
+    const auto try_it = [&](bool saved_with, bool loaded_with) {
+        Result result;
+        auto source = std::make_unique<mercury::genesis::Genesis>();
+        if (!load_image(*source, rom).loaded) return result;
+        plug(*source, saved_with);
+        for (int frame = 0; frame < save_at; ++frame) {
+            const auto held = script_letters_at(frame);
+            for (const auto& [letter, button] : kLetters) {
+                source->port1().set_button(button, held.find(letter) != std::string::npos);
+            }
+            source->run_frame();
+        }
+        const auto blob = source->save_state_blob();
+        std::uint64_t seen[2] = {};
+        for (int press = 0; press < 2; ++press) {
+            auto target = std::make_unique<mercury::genesis::Genesis>();
+            if (!load_image(*target, rom).loaded) return result;
+            plug(*target, loaded_with);
+            for (int frame = 0; frame < 90; ++frame) target->run_frame();
+            std::string error;
+            if (!target->load_state_blob(blob, error)) {
+                std::printf("refused: %s\n", error.c_str());
+                return result;
+            }
+            std::uint64_t hash = 1469598103934665603ull;
+            for (int frame = 0; frame < 480; ++frame) {
+                const int phase = frame % 40;
+                for (std::size_t i = 0; i < std::size(kLetters); ++i) {
+                    target->port1().set_button(kLetters[i].second,
+                                               press == 1 && phase < 12 && (frame / 40) % 8 == static_cast<int>(i));
+                }
+                target->run_frame();
+                for (const auto pixel : target->vdp().frame_pixels()) {
+                    hash = (hash ^ pixel) * 1099511628211ull;
+                }
+            }
+            seen[press] = hash;
+        }
+        result.loaded = true;
+        result.idle = seen[0];
+        result.alive = seen[0] != seen[1];
+        return result;
+    };
+    const auto out = try_it(false, false);
+    const auto in = try_it(true, true);
+    const auto plugged = try_it(false, true);
+    const auto unplugged = try_it(true, false);
+    const auto word = [](const Result& r) { return !r.loaded ? "REFUSED" : r.alive ? "works" : "DEAD"; };
+    std::printf("PLUG saved without: loaded without %s, loaded with %s%s | "
+                "saved with: loaded with %s, loaded without %s%s\n",
+                word(out), word(plugged), plugged.idle == out.idle ? "" : " (idle differs)",
+                word(in), word(unplugged), unplugged.idle == in.idle ? "" : " (idle differs)");
+    return 0;
+}
+
 int run_state_check(const std::filesystem::path& rom, int save_at, int distance,
                     bool auto_input) {
+    if (std::getenv("MERCURY_STATE_PLUG") != nullptr) {
+        return run_state_plug_check(rom, save_at);
+    }
     const auto fingerprint = [](mercury::genesis::Genesis& machine) {
         std::uint64_t hash = 1469598103934665603ull;
         const auto mix = [&hash](const std::uint8_t* data, std::size_t size) {
@@ -2997,6 +3171,7 @@ int run_state_check(const std::filesystem::path& rom, int save_at, int distance,
             machine.soft_reset();
         }
         apply_pokes(machine, frame);
+        apply_tap_scripts(machine, frame);
         if (!auto_input && input_script_set()) {
             using mercury::genesis::Button;
             const auto held = script_letters_at(frame);
@@ -3118,7 +3293,19 @@ int run_state_check(const std::filesystem::path& rom, int save_at, int distance,
         old.erase(old.begin() + 14, old.begin() + 14 + 1 + 3 * 8);
         auto old_owner = std::make_unique<mercury::genesis::Genesis>();
         auto& reader = *old_owner;
-        const bool plain = machine.state_media() == 0;
+        const bool plain = (machine.state_media() & ~mercury::genesis::Genesis::kMediaInPorts) == 0;
+        // What is in a port has a block near the end, which this does not cut
+        // out: take the old state from a machine with pads in both.
+        if (machine.state_media() != 0 && plain) {
+            using Kind = mercury::genesis::ControllerPort::Kind;
+            machine.port1().set_kind(Kind::pad3);
+            machine.port2().set_kind(Kind::pad3);
+            old = machine.save_state_blob();
+            old[4] = 4;
+            old[5] = old[6] = old[7] = 0;
+            old.resize(old.size() - (1 + 2 * 2));
+            old.erase(old.begin() + 14, old.begin() + 14 + 1 + 3 * 8);
+        }
         const bool loaded = load_image(reader, rom).loaded && reader.load_state_blob(old, error);
         if (loaded != plain) {
             std::printf("FAIL: a version 4 state was %s\n", plain ? "refused" : "accepted");
@@ -3488,6 +3675,7 @@ int main(int argc, char** argv) {
             std::printf("RESET pressed before frame %d\n", static_cast<int>(frame));
         }
         apply_pokes(machine, static_cast<int>(frame));
+        apply_tap_scripts(machine, static_cast<int>(frame));
         // MERCURY_FM_LOG=<path> with MERCURY_FM_LOG_FROM=<frame>: every YM2612
         // register write from that frame on, written out after the run with
         // the chip sample and the frame it landed in.
@@ -3586,6 +3774,14 @@ int main(int argc, char** argv) {
             const auto& vdp = machine.vdp();
             char name[64];
             std::snprintf(name, sizeof(name), "frame_%04d.bmp", frame);
+            // MERCURY_WRAM_SHOTS=1: the 68000's work RAM beside each picture,
+            // <name>.wram. Two runs that differ by one held button then show
+            // where the game keeps that player's pad.
+            if (const char* e = std::getenv("MERCURY_WRAM_SHOTS"); e != nullptr && *e == '1') {
+                const auto& ram = machine.work_ram();
+                std::ofstream((scratch / name).replace_extension(".wram"), std::ios::binary)
+                    .write(reinterpret_cast<const char*>(ram.data()), static_cast<std::streamsize>(ram.size()));
+            }
             write_bmp24(scratch / name, vdp.frame_pixels(), vdp.screen_width(), vdp.screen_height(),
                         mercury::genesis::Vdp::kMaxWidth);
             std::snprintf(name, sizeof(name), "frame_%04d.txt", frame);
@@ -3643,6 +3839,7 @@ int main(int argc, char** argv) {
             .write(reinterpret_cast<const char*>(zram.data()), static_cast<std::streamsize>(zram.size()));
         std::printf("VDP memory, work RAM and Z80 RAM written to %s\n", dir);
     }
+    print_tap(machine);
     // MERCURY_VRAM_WATCH=<hex>[,<hex size>] in this mode too: the last writes
     // into the window, with the frame and line they landed on.
     if (machine.vdp().vram_watch_count() != 0) {

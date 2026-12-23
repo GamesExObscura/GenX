@@ -52,6 +52,39 @@ bool reset_pressed_at(int frame) {
     return std::find(frames.begin(), frames.end(), frame) != frames.end();
 }
 
+// MERCURY_POKE=<frame>:<hex address>=<hex word>,...: writes a word just before
+// that frame, in the picture loop and in --state-check - to reach the end of
+// a stage without playing it (issue #78).
+void apply_pokes(mercury::genesis::Genesis& machine, int frame) {
+    struct Poke {
+        int frame;
+        std::uint32_t address;
+        std::uint16_t value;
+    };
+    static const std::vector<Poke> pokes = [] {
+        std::vector<Poke> list;
+        if (const char* e = std::getenv("MERCURY_POKE"); e != nullptr) {
+            const char* cursor = e;
+            int at = 0;
+            unsigned address = 0;
+            unsigned value = 0;
+            int used = 0;
+            while (std::sscanf(cursor, "%d:%x=%x%n", &at, &address, &value, &used) == 3) {
+                list.push_back({at, address, static_cast<std::uint16_t>(value)});
+                cursor += used;
+                if (*cursor != ',') break;
+                ++cursor;
+            }
+        }
+        return list;
+    }();
+    for (const auto& poke : pokes) {
+        if (poke.frame == frame) {
+            machine.write16(poke.address, poke.value);
+        }
+    }
+}
+
 // MERCURY_INPUT_SCRIPT for --state-check: the letters the script holds at a
 // frame (its last entry at or before it; empty before the first), so a state
 // can be taken somewhere only a menu leads to - a multicart's later games
@@ -2963,6 +2996,7 @@ int run_state_check(const std::filesystem::path& rom, int save_at, int distance,
         if (reset_pressed_at(frame)) {
             machine.soft_reset();
         }
+        apply_pokes(machine, frame);
         if (!auto_input && input_script_set()) {
             using mercury::genesis::Button;
             const auto held = script_letters_at(frame);
@@ -3453,6 +3487,7 @@ int main(int argc, char** argv) {
             machine.soft_reset();
             std::printf("RESET pressed before frame %d\n", static_cast<int>(frame));
         }
+        apply_pokes(machine, static_cast<int>(frame));
         // MERCURY_FM_LOG=<path> with MERCURY_FM_LOG_FROM=<frame>: every YM2612
         // register write from that frame on, written out after the run with
         // the chip sample and the frame it landed in.

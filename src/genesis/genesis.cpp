@@ -70,7 +70,7 @@ struct ProtectedCart {
     bool or_bank_register;
     bool echo_chip = false;
 };
-constexpr std::array<ProtectedCart, 8> kProtectedCarts{{
+constexpr std::array<ProtectedCart, 9> kProtectedCarts{{
     // Rockman X3 (Taiwan) (Unl). At $0C8AE6 it builds $A13000 in a register,
     // reads the word there twice and keeps the low nibble; anything but $C
     // prints "DECODE ERROR" and jumps into RAM it never filled. With $C it
@@ -115,9 +115,25 @@ constexpr std::array<ProtectedCart, 8> kProtectedCarts{{
     // Mulan (Taiwan) (Unl), issue #56: the OR bank register only, used as a
     // new game starts. Its header word is code, as on Top Fighter.
     {0x0404, 0x1B40, 0x200000, {}, 0, true},
-    // Gunfight 3 in 1 (Taiwan) (Unl), issue #57: the OR bank register only,
-    // used at power-on.
-    {0x0000, 0x6FF8, 0x100000, {}, 0, true},
+    // Gunfight 3 in 1 (Taiwan) (Unl), issues #57 and #78: the OR bank
+    // register, used at power-on, and four checks. Each writes two bytes to
+    // the chip and needs 0 back:
+    //   $00AE2E (Gopher, stage 2): $01 to $632101, $01 to $632103; $632105
+    //     is added to A1, the VDP control port's address;
+    //   $00B89C (Terminator, stage 3): $0F to $644441, $03 to $644443; the
+    //     low four bits of $644445 are added to $FF034F, and $00BC3E leaves
+    //     the stage through a return address that is not there unless that
+    //     is 0;
+    //   $00C7BA (Falling Star, start): $80 to $620241, $00 to $620243;
+    //     $620245 is added to A0, the VDP data port's address;
+    //   $00023C (vertical interrupt, when $FF007A is $E100): $80 to
+    //     $62F321, $00 to $62F323; $62F325 is added to A1.
+    // The 1MB dump is the 512KB one with an empty ($FF) second half, which
+    // adds nothing to the sum.
+    {0x0000, 0x6FF8, 0x100000,
+     {{{0x632104, 0x0000}, {0x644444, 0x0000}, {0x620244, 0x0000}, {0x62F324, 0x0000}}}, 4, true},
+    {0x0000, 0x6FF8, 0x080000,
+     {{{0x632104, 0x0000}, {0x644444, 0x0000}, {0x620244, 0x0000}, {0x62F324, 0x0000}}}, 4, true},
     // Squirrel King (Taiwan) (Unl), issue #68: the echo chip. It keeps its
     // pointer at $FF00FA (built at $016A7A as A0 & $FF7CA784 = $400000).
     //   $0003AC: $01 to $400000, then $400002 is the STAGE NUMBER ($FF0044),

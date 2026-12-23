@@ -67,6 +67,12 @@
   to the very end when it starts, where bigger cartridges have their bank
   registers. GenX took that as an order to switch and swapped out half of the
   game. Cartridges of 32KB and less now keep their ROM where it is.
+- **Gunfight 3 in 1 (Taiwan)** (issue #78) went black after a few stages:
+  Gopher at stage 2 and Terminator at stage 3. Falling Star never dropped a
+  star, and any of the three could freeze after a long time. The cartridge
+  checks a protection chip at each of those points; GenX now gives the answers
+  the game wants. The 512KB dump of the same cartridge, a black screen until
+  now, works as well.
 
 ## v1.1.9 (2026-12-20)
 

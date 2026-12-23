@@ -54,6 +54,14 @@
   uses both in its very first instructions. GenX now has that board: the
   intro, title, menus and game run, and its three save slots are kept in a
   save file like any other game's.
+- **Earth Defense** (issue #74) stopped on its second screen, the picture of
+  the fighter. It is on Realtec's board, like Whac-a-Critter: a small program
+  at the end of the ROM runs first and leaves a value in memory that the game
+  waits for. GenX only looked for that board in ROMs with no header, and this
+  one has a header. The game now starts and plays. It also showed that GenX
+  answered the video chip at one address only, where a real console repeats
+  it over a whole range: the game turns off a layer through one of the
+  repeats, and without it the title stayed on the screen during the stages.
 
 ## v1.1.9 (2026-12-20)
 

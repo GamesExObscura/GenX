@@ -21,8 +21,13 @@ constexpr std::uint32_t kZ80BusReq = 0xA11100;
 constexpr std::uint32_t kZ80Reset = 0xA11200;
 // MERCURY_LOG_Z80_RESET diagnostics, defined with the Z80 address space below.
 void log_z80_reset_edge(bool asserted, std::uint64_t clock, std::uint32_t frame, std::uint32_t pc);
-constexpr std::uint32_t kVdpBase = 0xC00000;
-constexpr std::uint32_t kVdpEnd = 0xC0001F;
+// THE VDP ANSWERS ALL OVER $C00000-$DFFFFF: it looks at only some of the
+// address bits (110x x000 xxxx xxxx 000p pppp), so its ports repeat. Earth
+// Defense (issue #74) turns the window plane off through the copy at $D00004,
+// and kept its map screen's title over the whole stage without it.
+constexpr bool is_vdp_port(std::uint32_t address) noexcept {
+    return (address & 0xE700E0) == 0xC00000;
+}
 constexpr std::uint32_t kWorkRamBase = 0xE00000;
 constexpr std::uint32_t kHiddenSramBase = 0x200000;
 // A serial EEPROM answers on two byte addresses, not a 64KB window. Keeping
@@ -855,10 +860,11 @@ std::uint32_t Genesis::map_rom(std::uint32_t address) const noexcept {
     return rom_banks_[(address >> 19) & 0x07] | (address & 0x7FFFF);
 }
 
-// Realtec's board (issue #30): a ROM whose own header at $100 is missing but
-// whose last 8KB starts with a 68000 vector table and carries "SEGA" at its
-// own $100 - the boot program the board shows from reset. Whac-a-Critter is
-// laid out exactly so; nothing in the 694-cartridge library is.
+// Realtec's board (issue #30): a ROM whose last 8KB starts with a 68000
+// vector table and carries "SEGA" at its own $100 - the boot program the
+// board shows from reset. Whac-a-Critter has nothing at the game's own $100;
+// Earth Defense (issue #74) has a "SEGA" there too, so for a ROM like that
+// the boot program must also name all three of the board's registers.
 bool Genesis::is_realtec_image(const std::vector<std::uint8_t>& rom) noexcept {
     if (rom.size() < 0x4000 || (rom.size() % 0x2000) != 0) {
         return false;
@@ -867,8 +873,16 @@ bool Genesis::is_realtec_image(const std::vector<std::uint8_t>& rom) noexcept {
         return rom[at] == 'S' && rom[at + 1] == 'E' && rom[at + 2] == 'G' && rom[at + 3] == 'A';
     };
     const std::size_t boot = rom.size() - 0x2000;
-    if (text_at(0x100) || !text_at(boot + 0x100)) {
+    if (!text_at(boot + 0x100)) {
         return false;
+    }
+    if (text_at(0x100)) {
+        for (const std::uint8_t high : {std::uint8_t{0x00}, std::uint8_t{0x20}, std::uint8_t{0x40}}) {
+            const std::array<std::uint8_t, 4> reg{0x00, 0x40, high, 0x00};
+            if (std::search(rom.end() - 0x2000, rom.end(), reg.begin(), reg.end()) == rom.end()) {
+                return false;
+            }
+        }
     }
     const auto long_at = [&rom](std::size_t at) {
         return (static_cast<std::uint32_t>(rom[at]) << 24) | (static_cast<std::uint32_t>(rom[at + 1]) << 16) |
@@ -1141,7 +1155,7 @@ std::uint16_t Genesis::read16(std::uint32_t address) noexcept {
         return static_cast<std::uint16_t>((work_ram_[offset & 0xFFFF] << 8) |
                                           work_ram_[(offset + 1) & 0xFFFF]);
     }
-    if (address >= kVdpBase && address <= kVdpEnd) {
+    if (is_vdp_port(address)) {
         const auto port = address & 0x1F;
         // Which port a game watches to pace itself. A title that drifts against
         // the raster is not being told to wait by whatever it reads here.
@@ -1374,7 +1388,7 @@ void Genesis::write16(std::uint32_t address, std::uint16_t value) noexcept {
         svp_.write16(address, value);
         return;
     }
-    if (address >= kVdpBase && address <= kVdpEnd) {
+    if (is_vdp_port(address)) {
         const auto port = address & 0x1F;
         if (port < 0x04) { vdp_.write_data(value); return; }
         if (port < 0x08) {
@@ -1709,7 +1723,7 @@ void Genesis::write8(std::uint32_t address, std::uint8_t value) noexcept {
         }
         return;
     }
-    if (address >= kVdpBase && address <= kVdpEnd) {
+    if (is_vdp_port(address)) {
         const auto port = address & 0x1F;
         if (port >= 0x10 && port < 0x18) {
             psg_.write(value);

@@ -91,6 +91,9 @@
   other cartridges, and the game waits for that answer before its title
   screen. It now plays, with its records saved, and takes four players with
   the Team Player adapter.
+- **NHL 98** showed the wrong teams with broken pictures on Team Select and
+  went to a black screen after it. The cartridge has save memory that its
+  header doesn't mention; with it, the game plays and saves.
 
 ## v1.1.9 (2026-12-20)
 

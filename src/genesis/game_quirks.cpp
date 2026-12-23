@@ -38,7 +38,7 @@ struct QuirkEntry {
 // El. Viento looked like it needed charge_ea_time - it sat on a flat 2-colour
 // screen without it - but it was only waiting for a button press, and once the
 // test harness pressed one it reached 63.9% coverage either way.
-constexpr std::array<QuirkEntry, 10> kTable{{
+constexpr std::array<QuirkEntry, 11> kTable{{
     // NBA Live 98 (USA), serial "GM T-172186-00". Its header declares no
     // battery RAM - the SRAM tag is two spaces - but the game saves rosters and
     // settings. Without a window mapped it reads its save area as open bus and
@@ -172,6 +172,15 @@ constexpr std::array<QuirkEntry, 10> kTable{{
     // to Control Setup (checked with MERCURY_FORCE_SRAM). The ROM is exactly
     // 2MB, so the window shadows nothing.
     {"GMT17203600", GameQuirks{.force_sram = true,
+                               .sram_start = 0x200000, .sram_end = 0x20FFFF}},
+
+    // NHL 98 (USA), serial "GM T-172176-00". The same again: battery RAM at
+    // 0x200000 and nothing about it in the header. Without it Team Select
+    // showed EUROPE against EUROPE, broken logos and "A?TH" for every rating,
+    // and going on from there ended at a BRA-to-itself at $02888E with the
+    // screen black. With it, the teams are right and the game plays. The ROM
+    // is exactly 2MB, so the window shadows nothing.
+    {"GMT17217600", GameQuirks{.force_sram = true,
                                .sram_start = 0x200000, .sram_end = 0x20FFFF}},
 
     // Pac-Man 2 - The New Adventures (USA), serial "GM T-14126-00" (issue #33).

@@ -86,6 +86,11 @@
   checks a protection chip at each of those points; GenX now gives the answers
   the game wants. The 512KB dump of the same cartridge, a black screen until
   now, works as well.
+- **NBA Jam** never got past its opening logos: the screen went black and
+  stayed black. Its save chip answers on a different line from the ones in
+  other cartridges, and the game waits for that answer before its title
+  screen. It now plays, with its records saved, and takes four players with
+  the Team Player adapter.
 
 ## v1.1.9 (2026-12-20)
 

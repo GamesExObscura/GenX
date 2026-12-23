@@ -531,6 +531,7 @@ Genesis::LoadResult Genesis::load_cd(const std::filesystem::path& disc,
     cd_mode_ = true;
     wants_catalyst_ = false;
     team_player_port_ = team_player_port_of(segacd_->disc().header());
+    eeprom_replies_on_bit1_ = false;
     cd_attached_ = false;
     t5740_board_ = false;
     realtec_board_ = false;
@@ -735,6 +736,8 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
                               .find(kHello) != std::string_view::npos;
     }
     team_player_port_ = team_player_port_of(cartridge_.rom());
+    // NBA Jam's own wiring of its save chip - see eeprom_level.
+    eeprom_replies_on_bit1_ = cartridge_.header().serial.find("T-081326") != std::string::npos;
     // The SF-004 board, by the product code in the header.
     sf004_board_ = cartridge_.header().serial.find("SF-004") != std::string::npos;
     if (const char* e = std::getenv("MERCURY_NO_REALTEC"); e != nullptr && e[0] != '0') {
@@ -1073,12 +1076,29 @@ bool Genesis::in_sram(std::uint32_t address) const noexcept {
 bool Genesis::in_hidden_sram(std::uint32_t address) const noexcept {
     // A cart that declares the device gets it straight away; one that hides it
     // has to write there first, so the window cannot shadow ROM until then.
+    if (eeprom_replies_on_bit1_) {
+        return address >= kHiddenSramBase && address <= kHiddenSramEnd;
+    }
     if (serial_eeprom_cart()) {
         const auto& header = cartridge_.header();
         return address >= header.sram_start && address <= header.sram_start + 1;
     }
     return hidden_sram_active_ && !cartridge_.header().has_sram &&
            address >= kHiddenSramBase && address <= kHiddenSramEnd;
+}
+
+// What a read of the save chip's address gives back. On most boards its data
+// line comes back on bit 0, the bit it is written on. NBA JAM (T-081326) has it
+// on bit 1 instead, writes and reads whole words at $200000 although its
+// header says $200001, and asks again until the chip acknowledges: read the
+// usual way, bit 1 is always high and the game waits for ever on a black
+// screen after its logos (the loop at $13FA06).
+std::uint8_t Genesis::eeprom_level() const noexcept {
+    const std::uint8_t byte = eeprom_.read_byte();
+    if (!eeprom_replies_on_bit1_) {
+        return byte;
+    }
+    return (byte & 0x01) != 0 ? 0xFF : 0xFD;
 }
 
 void Genesis::note_hidden_sram_write(std::uint32_t address) noexcept {
@@ -1191,7 +1211,7 @@ std::uint16_t Genesis::read16(std::uint32_t address) noexcept {
             return static_cast<std::uint16_t>((sram_[offset] << 8) | sram_[(offset + 1) & 0xFFFF]);
         }
         if (in_hidden_sram(address)) {
-            const auto byte = eeprom_.read_byte();
+            const auto byte = eeprom_level();
             return static_cast<std::uint16_t>((byte << 8) | byte);
         }
         return cartridge_.read16(map_rom(address));
@@ -1640,7 +1660,7 @@ std::uint8_t Genesis::read8(std::uint32_t address) noexcept {
             return sram_[sram_offset(address)];
         }
         if (in_hidden_sram(address)) {
-            return eeprom_.read_byte();
+            return eeprom_level();
         }
         // PIER SOLAR'S COPY PROTECTION (issue #7). On the T-5740 board a byte
         // read of $018100-$0181FF returns the same byte of the first 32KB of

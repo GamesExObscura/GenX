@@ -201,6 +201,7 @@ private:
     [[nodiscard]] std::uint32_t sram_offset(std::uint32_t address) const noexcept;
     [[nodiscard]] std::uint32_t map_rom(std::uint32_t address) const noexcept;
     [[nodiscard]] bool serial_eeprom_cart() const noexcept;
+    [[nodiscard]] std::uint8_t eeprom_level() const noexcept;
     [[nodiscard]] bool in_hidden_sram(std::uint32_t address) const noexcept;
     void note_hidden_sram_write(std::uint32_t address) noexcept;
 
@@ -566,6 +567,8 @@ private:
     std::uint32_t forced_sram_start_ = 0;
     std::uint32_t forced_sram_end_ = 0;
     SerialEeprom eeprom_;
+    // The board's wiring, from the cartridge; not part of a state.
+    bool eeprom_replies_on_bit1_ = false;
     // WATERMELON'S T-5740 BOARD (Pier Solar), found by the header's product
     // code. Its registers sit in the $A130xx block: $A13003/05/07 page any of
     // sixteen 512KB banks into $280000/$300000/$380000, $A13009 drives the SPI

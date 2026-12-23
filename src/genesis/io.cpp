@@ -21,6 +21,7 @@ void ControllerPort::reset() noexcept {
     idle_frames_ = 0;
     th_low_until_ = 0;
     piano_.reset();
+    catalyst_.reset_link();
 }
 
 void ControllerPort::set_button(Button button, bool pressed) noexcept {
@@ -210,6 +211,14 @@ std::uint8_t ControllerPort::read_data() const noexcept {
         // An empty port floats high on every input pin.
         return static_cast<std::uint8_t>((data_ & control_) | (~control_ & 0x7F));
     }
+    if (kind_ == Kind::heartbeat_catalyst) {
+        // Nothing drives the pad lines: the pads are plugged into the box and
+        // come over the serial line with everything else. The driver leaves
+        // the port alone, and its pad reader takes an all-ones answer to mean
+        // an empty socket.
+        ++reads_;
+        return static_cast<std::uint8_t>((data_ & control_) | (~control_ & 0x7F));
+    }
     if (kind_ == Kind::miracle_piano) {
         ++reads_;
         const auto value = const_cast<MiraclePiano&>(piano_).read_lines(control_);
@@ -240,12 +249,60 @@ std::uint8_t ControllerPort::read_data() const noexcept {
     return result;
 }
 
+std::uint8_t ControllerPort::read_serial(std::uint8_t which) noexcept {
+    if (kind_ != Kind::heartbeat_catalyst) {
+        return 0;
+    }
+    switch (which) {
+        case kRxData: return catalyst_.read_rx_data();
+        case kSerialControl: return catalyst_.read_serial_control();
+        default: return 0;
+    }
+}
+
+void ControllerPort::write_serial(std::uint8_t which, std::uint8_t value) noexcept {
+    if (kind_ != Kind::heartbeat_catalyst) {
+        return;
+    }
+    if (which == kTxData) {
+        catalyst_.write_tx_data(value);
+    } else if (which == kSerialControl) {
+        catalyst_.write_serial_control(value);
+    }
+}
+
+bool ControllerPort::advance_catalyst(std::uint32_t cycles) noexcept {
+    using Box = HeartbeatCatalyst;
+    Box::Input input;
+    const auto held = [&](Button button, std::uint8_t bit) {
+        if (is_pressed(button)) {
+            input.buttons = static_cast<std::uint8_t>(input.buttons | bit);
+        }
+    };
+    held(Button::up, Box::kUp);
+    held(Button::down, Box::kDown);
+    held(Button::left, Box::kLeft);
+    held(Button::right, Box::kRight);
+    held(Button::a, Box::kA);
+    held(Button::b, Box::kB);
+    held(Button::c, Box::kC);
+    held(Button::start, Box::kStart);
+    // The four buttons a three-button pad does not have.
+    input.slower = is_pressed(Button::x);
+    input.faster = is_pressed(Button::y);
+    input.heart_up = is_pressed(Button::z);
+    input.heart_down = is_pressed(Button::mode);
+    return catalyst_.advance(cycles, input);
+}
+
 std::string ControllerPort::describe() const {
     std::ostringstream out;
     out << (kind_ == Kind::none        ? "empty"
             : kind_ == Kind::pad6      ? "6-button pad"
             : kind_ == Kind::menacer   ? "Menacer"
             : kind_ == Kind::justifier ? "Justifier"
+            : kind_ == Kind::miracle_piano ? "Miracle Piano"
+            : kind_ == Kind::heartbeat_catalyst ? "HeartBeat Catalyst"
                                        : "3-button pad");
     if (kind_ != Kind::none) {
         out << " [";

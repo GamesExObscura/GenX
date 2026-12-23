@@ -54,6 +54,9 @@ GenX does not come with any games or BIOS files. You need your own.
 - **Miracle Piano Teaching System**, with an on-screen keyboard. The keyboard
   can be opened in its own window and played with a mouse, or by touch on a
   touch screen like a tablet.
+- **HeartBeat Catalyst**, the exercise box of Outback Joey and three other
+  games. It plugs itself in, and Y, X, Z and Mode on a six-button pad stand in
+  for the bike and the pulse clip.
 - **Game Genie** codes for the Genesis, Game Gear and Master System, kept per
   game.
 

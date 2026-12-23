@@ -292,6 +292,9 @@ private:
     // realtec_board_.
     [[nodiscard]] bool realtec_board() const noexcept { return realtec_board_; }
     [[nodiscard]] bool realtec_booting() const noexcept { return realtec_boot_; }
+    // Whether the cartridge is one of the four made for the HeartBeat
+    // Catalyst exercise box (issue #71), which do nothing at all without it.
+    [[nodiscard]] bool wants_catalyst() const noexcept { return wants_catalyst_; }
     // The test for that board, on the ROM image alone.
     [[nodiscard]] static bool is_realtec_image(const std::vector<std::uint8_t>& rom) noexcept;
     // Raw bytes, no header - the same shape every other emulator's .srm has.
@@ -344,6 +347,11 @@ private:
     static constexpr std::uint8_t kMediaCd = 0x01;
     static constexpr std::uint8_t kMedia32x = 0x02;
     static constexpr std::uint8_t kMediaSvp = 0x04;
+    // The HeartBeat Catalyst on port 1 (issue #71): its conversation, memory
+    // and clock, at the very end. A state made without the box still loads -
+    // the controllers in the ports are never part of a state - and leaves the
+    // box as it is, apart from whatever it was in the middle of saying.
+    static constexpr std::uint8_t kMediaCatalyst = 0x08;
 
     template <typename Archive>
     void visit_state(Archive& ar, std::uint32_t version, std::uint8_t media) {
@@ -426,6 +434,11 @@ private:
             ar(echo_latches_);
         } else if constexpr (Archive::loading()) {
             echo_latches_ = {};
+        }
+        if ((media & kMediaCatalyst) != 0) {
+            port1_.catalyst().visit_state(ar);
+        } else if constexpr (Archive::loading()) {
+            port1_.catalyst().reset_link();
         }
         if constexpr (Archive::loading()) {
             sanitize_loaded();
@@ -613,6 +626,7 @@ private:
     // window - see ControllerPort::kThReleaseLatency), so it is not reset or
     // saved: it only has to keep going up.
     std::uint64_t io_clock_ = 0;
+    bool wants_catalyst_ = false;
     std::uint64_t z80_reset_asserts_ = 0;
     std::uint32_t z80_reset_last_frame_ = 0;
     void note_z80_reset_asserted() noexcept;

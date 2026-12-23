@@ -53,6 +53,7 @@ add_library(mercury
     src/genesis/game_quirks.cpp
     src/genesis/genesis.cpp
     src/genesis/io.cpp
+    src/genesis/heartbeat_catalyst.cpp
     src/genesis/miracle_piano.cpp
     src/genesis/svp.cpp
     src/genesis/vdp.cpp
@@ -295,6 +296,14 @@ add_executable(miracle_piano_tests
 target_link_libraries(miracle_piano_tests PRIVATE mercury)
 
 add_test(NAME miracle_piano_tests COMMAND miracle_piano_tests)
+
+add_executable(heartbeat_catalyst_tests
+    src/tests/heartbeat_catalyst_tests.cpp
+)
+
+target_link_libraries(heartbeat_catalyst_tests PRIVATE mercury)
+
+add_test(NAME heartbeat_catalyst_tests COMMAND heartbeat_catalyst_tests)
 
 add_executable(gear_link_tests
     src/tests/gear_link_tests.cpp

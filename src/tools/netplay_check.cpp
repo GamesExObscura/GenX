@@ -26,10 +26,12 @@
 #include "mercury/net/netplay.hpp"
 #include "mercury/segacd/bios.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -46,6 +48,9 @@ std::uint64_t hash_of(const std::vector<std::uint8_t>& bytes) {
     return hash;
 }
 
+// Set for the HeartBeat games: the scripted player pedals as well.
+bool g_catalyst = false;
+
 // Buttons as a bit mask, which is what crosses the wire.
 std::uint16_t buttons_for(int frame, int who) {
     const int phase = (frame + who * 37) % 113;
@@ -54,6 +59,9 @@ std::uint16_t buttons_for(int frame, int who) {
     if (phase >= 25 && phase < 40) mask |= 1u << 4;   // a
     if (phase >= 50 && phase < 70) mask |= 1u << 3;   // right
     if (phase >= 80 && phase < 88) mask |= 1u << 5;   // b
+    // Y and Z of a six-button pad, which only the exercise box can see here.
+    if (g_catalyst && phase >= 20 && phase < 60) mask |= 1u << 9;
+    if (g_catalyst && phase >= 60 && phase < 75) mask |= 1u << 10;
     return mask;
 }
 
@@ -146,6 +154,58 @@ void plug_in(mercury::genesis::Genesis& machine) {
         machine.port2().set_kind(Kind::pad3);
         machine.port2().set_gun2_present(false);
     }
+    // A HeartBeat game's exercise box stays on port 1 whoever is playing.
+    if (machine.wants_catalyst()) {
+        machine.port1().set_kind(Kind::heartbeat_catalyst);
+    }
+}
+
+// --compare: both machines after EVERY frame, not only at the session's own
+// checks, naming the first frame and the first bytes that part. States are
+// kept only until the other end reaches the same frame.
+struct FrameCompare {
+    bool on = false;
+    bool parted = false;
+    std::map<int, std::vector<std::uint8_t>> waiting;
+
+    void add(int frame, std::vector<std::uint8_t> blob, bool from_host) {
+        if (!on || parted) {
+            return;
+        }
+        const auto other = waiting.find(frame);
+        if (other == waiting.end()) {
+            waiting.emplace(frame, std::move(blob));
+            return;
+        }
+        if (other->second != blob) {
+            parted = true;
+            const auto& host = from_host ? blob : other->second;
+            const auto& client = from_host ? other->second : blob;
+            std::printf("first difference at frame %d (states of %zu and %zu bytes)\n", frame,
+                        host.size(), client.size());
+            int shown = 0;
+            for (std::size_t i = 0; i < std::min(host.size(), client.size()) && shown < 16; ++i) {
+                if (host[i] != client[i]) {
+                    std::printf("  byte %zu (%zu from the end): host %02X client %02X\n", i,
+                                host.size() - i, host[i], client[i]);
+                    ++shown;
+                }
+            }
+        }
+        waiting.erase(other);
+    }
+} g_compare;
+
+// The exercise box at one end: a pass proves nothing about it unless the game
+// was talking to it and the pedals moved.
+void print_catalyst(const char* who, mercury::genesis::Genesis& machine) {
+    if (!machine.wants_catalyst()) {
+        return;
+    }
+    const auto& box = machine.port1().catalyst();
+    std::printf("%s box    : %llu polls, pedals %u, pulse %u\n", who,
+                static_cast<unsigned long long>(box.activity().polls),
+                static_cast<unsigned>(box.pedal_speed()), static_cast<unsigned>(box.heart_rate()));
 }
 
 // Everything one end applied, in order, folded into one number - compared at
@@ -500,6 +560,8 @@ int main(int argc, char** argv) {
             wrong_passphrase = true;
         } else if (std::string(argv[i]) == "--wrong-rom") {
             wrong_rom = true;
+        } else if (std::string(argv[i]) == "--compare") {
+            g_compare.on = true;
         } else if (std::string(argv[i]) == "--host-second") {
             host_second = true;
         } else if (std::string(argv[i]) == "--lead" && i + 1 < argc) {
@@ -610,6 +672,7 @@ int main(int argc, char** argv) {
     std::uint64_t client_inputs = 1469598103934665603ULL;
     bool client_plugged = false;
     const auto seats = seat_kinds_for_test();
+    g_catalyst = host_machine.wants_catalyst();
     const auto deadline = std::chrono::steady_clock::now() + time_allowed(frames);
     while ((host_frames < frames || client_frames < frames) &&
            std::chrono::steady_clock::now() < deadline) {
@@ -624,6 +687,9 @@ int main(int argc, char** argv) {
             mercury::net::apply_genesis_seats(host_machine, seats, {first, second});
             fold_inputs(host_inputs, static_cast<std::uint32_t>(host_frames), first, second);
             host_machine.run_frame();
+            if (g_compare.on) {
+                g_compare.add(host_frames, host_machine.save_state_blob(), true);
+            }
             if (host_frames % mercury::net::Session::kStateCheckInterval == 0) {
                 host.report_state_hash(static_cast<std::uint32_t>(host_frames),
                                        hash_of(host_machine.save_state_blob()));
@@ -641,6 +707,9 @@ int main(int argc, char** argv) {
             mercury::net::apply_genesis_seats(client_machine, seats, {first, second});
             fold_inputs(client_inputs, static_cast<std::uint32_t>(client_frames), first, second);
             client_machine.run_frame();
+            if (g_compare.on) {
+                g_compare.add(client_frames, client_machine.save_state_blob(), false);
+            }
             if (client_frames % mercury::net::Session::kStateCheckInterval == 0) {
                 client.report_state_hash(static_cast<std::uint32_t>(client_frames),
                                          hash_of(client_machine.save_state_blob()));
@@ -666,6 +735,9 @@ int main(int argc, char** argv) {
     const auto client_hash = hash_of(client_machine.save_state_blob());
     std::printf("host state  : %016llX\n", static_cast<unsigned long long>(host_hash));
     std::printf("client state: %016llX\n", static_cast<unsigned long long>(client_hash));
+
+    print_catalyst("host  ", host_machine);
+    print_catalyst("client", client_machine);
 
     const bool noticed = host.desynced() || client.desynced();
     const auto joiner_seats = client.seat_kinds();

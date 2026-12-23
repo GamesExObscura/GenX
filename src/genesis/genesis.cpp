@@ -5,6 +5,7 @@
 
 #include <cstdlib>
 #include <sstream>
+#include <string_view>
 
 namespace mercury::genesis {
 
@@ -287,7 +288,11 @@ void Genesis::reset_internal(bool power_on) noexcept {
     port1_.reset();
     port2_.reset();
     ext_.reset();
-    port1_.set_kind(ControllerPort::Kind::pad3);
+    // The four HeartBeat games do not start without their box (issue #71), so
+    // a machine nobody has set up comes with it. The program around this one
+    // plugs in what the player chose straight after a reset, as always.
+    port1_.set_kind(wants_catalyst_ ? ControllerPort::Kind::heartbeat_catalyst
+                                    : ControllerPort::Kind::pad3);
     port2_.set_kind(ControllerPort::Kind::pad3);
     ext_.set_kind(ControllerPort::Kind::none);
     z80_bus_requested_ = false;
@@ -500,6 +505,7 @@ Genesis::LoadResult Genesis::load_cd(const std::filesystem::path& disc,
     // SVP and the battery code from finding a stale one.
     cartridge_ = Cartridge{};
     cd_mode_ = true;
+    wants_catalyst_ = false;
     cd_attached_ = false;
     t5740_board_ = false;
     realtec_board_ = false;
@@ -694,6 +700,15 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
     // Realtec's board, from the image (is_realtec_image). MERCURY_NO_REALTEC=1
     // maps the ROM flat instead, for an A/B.
     realtec_board_ = is_realtec_image(cartridge_.rom());
+    // The exercise box, for the four games made for it. Their driver sends the
+    // box this text and waits for the answer, so a cartridge that has it needs
+    // one and a cartridge that does not has no use for one.
+    {
+        static constexpr std::string_view kHello = "(C) HEARTBEAT CORP.";
+        const auto& image = cartridge_.rom();
+        wants_catalyst_ = std::string_view(reinterpret_cast<const char*>(image.data()), image.size())
+                              .find(kHello) != std::string_view::npos;
+    }
     if (const char* e = std::getenv("MERCURY_NO_REALTEC"); e != nullptr && e[0] != '0') {
         realtec_board_ = false;
     }
@@ -1743,6 +1758,10 @@ std::uint8_t Genesis::read_io(std::uint32_t address) noexcept {
         case 0x09: value = port1_.control(); break;
         case 0x0B: value = port2_.control(); break;
         case 0x0D: value = ext_.control(); break;
+        // Port 1's UART. Zero unless something is plugged in that uses it.
+        case 0x0F: value = port1_.read_serial(ControllerPort::kTxData); break;
+        case 0x11: value = port1_.read_serial(ControllerPort::kRxData); break;
+        case 0x13: value = port1_.read_serial(ControllerPort::kSerialControl); break;
         default: break;
     }
     note_io(reg, value, false);
@@ -1763,6 +1782,8 @@ void Genesis::write_io(std::uint32_t address, std::uint8_t value) noexcept {
         case 0x09: port1_.write_control(value); return;
         case 0x0B: port2_.write_control(value); return;
         case 0x0D: ext_.write_control(value); return;
+        case 0x0F: port1_.write_serial(ControllerPort::kTxData, value); return;
+        case 0x13: port1_.write_serial(ControllerPort::kSerialControl, value); return;
         default: return;
     }
 }
@@ -1929,6 +1950,12 @@ mercury::core::M68kStepResult Genesis::step() noexcept {
     const auto dma_stall_cycles = vdp_.take_pending_dma_cycles();
     result.cycles += dma_stall_cycles;
     io_clock_ += result.cycles;
+    // A byte from the exercise box interrupts the 68000 at level 2, through
+    // the same input of the video chip a light gun uses.
+    if (port1_.kind() == ControllerPort::Kind::heartbeat_catalyst &&
+        port1_.advance_catalyst(result.cycles)) {
+        vdp_.raise_external_interrupt();
+    }
     // Level 2 belongs here as much as 6 and 4 do. Leaving it out meant a light
     // gun's external interrupt was raised and never retired, so the CPU took it
     // again on the very next instruction and the game stopped making progress -
@@ -2302,6 +2329,9 @@ std::uint8_t Genesis::state_media() const noexcept {
     }
     if (svp_.present()) {
         media |= kMediaSvp;
+    }
+    if (port1_.kind() == ControllerPort::Kind::heartbeat_catalyst) {
+        media |= kMediaCatalyst;
     }
     return media;
 }

@@ -159,6 +159,10 @@ public:
     // itself took without the game asking, and leaves a game-requested one
     // alone.
     void release_light_gun_latch() noexcept;
+    // The external interrupt alone, with no beam position to latch: a byte
+    // arriving on a controller port's serial line raises the same input a
+    // light gun does.
+    void raise_external_interrupt() noexcept { external_interrupt_pending_ = true; }
     [[nodiscard]] bool hv_latch_enabled() const noexcept;
     [[nodiscard]] bool external_interrupt_enabled() const noexcept;
     [[nodiscard]] bool external_interrupt_pending() const noexcept {

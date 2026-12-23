@@ -101,6 +101,28 @@ mercury::genesis::Genesis::LoadResult load_image(mercury::genesis::Genesis& mach
     const bool bios_only = rom == "segacd";
     if (!bios_only && !is_disc_image(rom)) {
         auto loaded = machine.load_rom(rom);
+        // MERCURY_PORT1=pad3|pad6|catalyst|none: what is plugged into port 1,
+        // over what the cartridge asked for. pad3 on one of the HeartBeat
+        // games is the console without the exercise box (issue #71).
+        // MERCURY_CATALYST_IN=<file>: the box's memory and clock, as the
+        // window keeps them. MERCURY_CATALYST_OUT writes the file at the end
+        // of a run that dumps pictures.
+        if (const char* e = std::getenv("MERCURY_PORT1"); loaded.loaded && e != nullptr && *e != '\0') {
+            using Kind = mercury::genesis::ControllerPort::Kind;
+            const std::string name(e);
+            machine.port1().set_kind(name == "catalyst" ? Kind::heartbeat_catalyst
+                                     : name == "pad6"   ? Kind::pad6
+                                     : name == "none"   ? Kind::none
+                                                        : Kind::pad3);
+            std::printf("port 1: %s\n", machine.port1().describe().c_str());
+        }
+        if (const char* e = std::getenv("MERCURY_CATALYST_IN"); loaded.loaded && e != nullptr && *e != '\0') {
+            std::ifstream in(e, std::ios::binary);
+            const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)),
+                                                  std::istreambuf_iterator<char>());
+            std::printf("catalyst in: %zu bytes, %s\n", bytes.size(),
+                        machine.port1().catalyst().restore(bytes, 0) ? "loaded" : "REFUSED");
+        }
         // MERCURY_MODE1_DISC=<disc>: that disc in a Sega CD under the cartridge
         // (Mode 1, issue #28 - Pier Solar's Enhanced Soundtrack disc). The BIOS
         // is chosen as for a disc, by the console's region (a cartridge runs on
@@ -2953,6 +2975,10 @@ int run_state_check(const std::filesystem::path& rom, int save_at, int distance,
             machine.port1().set_button(Button::b, has('b'));
             machine.port1().set_button(Button::c, has('c'));
             machine.port1().set_button(Button::start, has('s'));
+            machine.port1().set_button(Button::x, has('x'));
+            machine.port1().set_button(Button::y, has('y'));
+            machine.port1().set_button(Button::z, has('z'));
+            machine.port1().set_button(Button::mode, has('m'));
             return;
         }
         if (!auto_input) return;
@@ -3372,7 +3398,8 @@ int main(int argc, char** argv) {
                 if (frame >= step.first) active = &step.second; else break;
             }
             for (const auto b : {Button::up, Button::down, Button::left, Button::right,
-                                 Button::a, Button::b, Button::c, Button::start}) {
+                                 Button::a, Button::b, Button::c, Button::start, Button::x,
+                                 Button::y, Button::z, Button::mode}) {
                 machine.port1().set_button(b, false);
             }
             if (active != nullptr) {
@@ -3386,6 +3413,10 @@ int main(int argc, char** argv) {
                         case 'b': machine.port1().set_button(Button::b, true); break;
                         case 'c': machine.port1().set_button(Button::c, true); break;
                         case 's': machine.port1().set_button(Button::start, true); break;
+                        case 'x': machine.port1().set_button(Button::x, true); break;
+                        case 'y': machine.port1().set_button(Button::y, true); break;
+                        case 'z': machine.port1().set_button(Button::z, true); break;
+                        case 'm': machine.port1().set_button(Button::mode, true); break;
                         default: break;
                     }
                 }
@@ -3991,6 +4022,37 @@ int main(int argc, char** argv) {
         std::printf("\nSega CD%s\n  %s\n  audio peak %d, first sound at frame %d\n",
                     machine.cd_attached() ? " (under the cartridge, Mode 1)" : "",
                     machine.segacd().describe().c_str(), g_dump_cd_peak, g_dump_cd_first_sound);
+    }
+
+    // The exercise box, if there is one: whether the game talked to it, what
+    // is in its memory, and MERCURY_CATALYST_OUT=<file> to keep that.
+    if (machine.port1().kind() == mercury::genesis::ControllerPort::Kind::heartbeat_catalyst) {
+        const auto& box = machine.port1().catalyst();
+        const auto& seen = box.activity();
+        const auto clock = box.clock();
+        std::printf("\nHeartBeat Catalyst\n  from the game %llu bytes, to it %llu, polls %llu, overruns %llu, unknown %llu\n  commands",
+                    static_cast<unsigned long long>(seen.bytes_from_console),
+                    static_cast<unsigned long long>(seen.bytes_to_console),
+                    static_cast<unsigned long long>(seen.polls),
+                    static_cast<unsigned long long>(seen.overruns),
+                    static_cast<unsigned long long>(seen.unknown_commands));
+        for (std::size_t i = 1; i < seen.commands.size(); ++i) {
+            if (seen.commands[i] != 0) {
+                std::printf(" %zu:x%llu", i, static_cast<unsigned long long>(seen.commands[i]));
+            }
+        }
+        std::printf("\n  speed %u, heart %u, clock %u-%02u-%02u %02u:%02u, memory %s, dirty=%s\n",
+                    box.pedal_speed(), box.heart_rate(), 1900u + clock.year, clock.month, clock.day,
+                    clock.hour, clock.minute, box.memory_lost() ? "LOST" : "set up",
+                    box.dirty() ? "yes" : "no");
+        if (const char* path = std::getenv("MERCURY_CATALYST_OUT"); path != nullptr && *path != '\0') {
+            const auto bytes = box.snapshot(0);
+            if (std::FILE* f = std::fopen(path, "wb")) {
+                std::fwrite(bytes.data(), 1, bytes.size(), f);
+                std::fclose(f);
+                std::printf("  written to %s\n", path);
+            }
+        }
     }
 
     // The cartridge's save memory at the end of the run, and

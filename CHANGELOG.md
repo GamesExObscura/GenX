@@ -2,6 +2,28 @@
 
 ## v1.2.0 (unreleased)
 
+### Added
+
+- **The HeartBeat Catalyst exercise box** (issue #71), so **Outback Joey**,
+  **Outworld 2375 A.D.** and the Catalyst versions of **NHLPA Hockey** and
+  **PGA Tour Golf II** start and can be played; they were a black screen
+  before. The real box sat between the console and an exercise bike, with a
+  clip for the player's pulse, and the pad plugged into it. GenX plugs it in
+  by itself for these four games, and the pad stands in for the bike:
+  **Y** pedals faster, **X** slower, **Z** raises the pulse and **Mode**
+  lowers it (S, A, D and Tab on the keyboard). The pedals keep turning at the
+  speed they are left at, the pulse follows the work, and the title bar shows
+  both while they change. In the menus, A accepts. If player 1 has a
+  three-button pad, GenX uses a six-button one while the game runs and puts
+  the old choice back afterwards.
+  The box has its own memory, shared by the four games: a player made in
+  Outback Joey is there in Outworld 2375 A.D. too. It is kept in
+  `HeartBeat Catalyst.sav` with the Genesis saves, and its clock keeps time
+  while GenX is closed. How the box talks was worked out from the games
+  themselves; no real one was available to compare with, so how fast the
+  speed and pulse change is GenX's own choice. Netplay works, with both
+  sides on this version.
+
 ### Fixed
 
 - **5-in-1 Megadrive Portable** (issue #66) and **Super 15-in-1** (issue

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 
+#include "mercury/genesis/heartbeat_catalyst.hpp"
 #include "mercury/genesis/miracle_piano.hpp"
 
 namespace mercury::genesis {
@@ -28,7 +29,7 @@ public:
     // never do anything. The Konami Justifier took its place - that is what
     // Lethal Enforcers, Lethal Enforcers II and Snatcher use, and those are the
     // gun games that draw no crosshair of their own.
-    enum class Kind : std::uint8_t { none, pad3, pad6, menacer, justifier, miracle_piano };
+    enum class Kind : std::uint8_t { none, pad3, pad6, menacer, justifier, miracle_piano, heartbeat_catalyst };
 
     // A light gun is aimed at the screen, so anything that would hide or grab
     // the mouse pointer has to leave it alone.
@@ -183,6 +184,20 @@ public:
     // through the same data and control registers a pad uses.
     [[nodiscard]] MiraclePiano& piano() noexcept { return piano_; }
     [[nodiscard]] const MiraclePiano& piano() const noexcept { return piano_; }
+
+    // The exercise box, if that is what is plugged in (issue #71). It talks
+    // through the port's serial registers, which nothing else GenX emulates
+    // uses: with any other device they read zero and ignore writes, as they
+    // did before there was one that answered.
+    [[nodiscard]] HeartbeatCatalyst& catalyst() noexcept { return catalyst_; }
+    [[nodiscard]] const HeartbeatCatalyst& catalyst() const noexcept { return catalyst_; }
+    [[nodiscard]] std::uint8_t read_serial(std::uint8_t which) noexcept;
+    void write_serial(std::uint8_t which, std::uint8_t value) noexcept;
+    enum SerialRegister : std::uint8_t { kTxData = 0, kRxData = 1, kSerialControl = 2 };
+    // Run the box for this many 68000 cycles. True when it raised the
+    // port's interrupt. Only for Kind::heartbeat_catalyst.
+    [[nodiscard]] bool advance_catalyst(std::uint32_t cycles) noexcept;
+
     [[nodiscard]] std::uint64_t control_writes() const noexcept { return control_writes_; }
     [[nodiscard]] std::uint64_t reads() const noexcept { return reads_; }
     [[nodiscard]] const std::array<std::uint64_t, 256>& read_log(int bank) const noexcept {
@@ -237,6 +252,7 @@ private:
     std::uint8_t data_ = 0x00;
     std::uint8_t control_ = 0x00;
     MiraclePiano piano_{};
+    HeartbeatCatalyst catalyst_{};
     void update_th() noexcept;
     std::uint64_t control_writes_ = 0;
     mutable std::uint64_t reads_ = 0;

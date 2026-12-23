@@ -613,6 +613,13 @@ struct RuntimeState {
     PadKind auto_gun_kind = PadKind::three_button;
     PadKind auto_gun_saved_kind = PadKind::three_button;
     InputDevice auto_gun_saved_device = InputDevice::keyboard;
+    // The same idea for player 1 and the HeartBeat games (issue #71): their
+    // pedals and pulse are X, Y, Z and Mode, so the seat has a six-button pad
+    // while one of them runs - see lend_catalyst_pad.
+    bool auto_pad_active = false;
+    PadKind auto_pad_saved_kind = PadKind::three_button;
+    InputDevice auto_pad_saved_device = InputDevice::keyboard;
+    int catalyst_speed_shown = 0;
     int view_scale = 0;  // 0 = the per-machine default
     Aspect aspect = Aspect::stretch;
     int custom_aspect_width = 16;
@@ -1008,6 +1015,8 @@ struct SavedInputChoice {
 [[nodiscard]] bool piano_owner_is(const RuntimeState* state);
 // A gun lent to player 2's seat by the running game - see apply_auto_gun.
 void release_auto_gun(RuntimeState& state);
+// The six-button pad lent to player 1's seat by a HeartBeat game.
+void return_catalyst_pad(RuntimeState& state);
 // Adds the keyboard's own voice on top of the console's output. Declared here
 // because the Mega Drive mixer calls it and is defined long before the
 // synthesiser is.
@@ -2821,9 +2830,31 @@ void apply_port_kinds(RuntimeState& state) {
     }
 }
 
+// Whether the HeartBeat Catalyst exercise box is on port 1 (issue #71).
+bool catalyst_plugged_in(const RuntimeState& state) {
+    return state.machine == Machine::genesis && state.rom_loaded &&
+           state.genesis.port1().kind() ==
+               mercury::genesis::ControllerPort::Kind::heartbeat_catalyst;
+}
+
+void apply_seats_to_ports(RuntimeState& state, PadKind first, PadKind second);
+
 // The two seats' devices, onto the two ports. Normally this computer's own
 // Input tab (apply_port_kinds); during netplay, the host's, at both ends.
+//
+// The exercise box is not on the Input tab, because there is no choice to
+// make: four games were made for it, none of them starts without it, and no
+// other game can use it. So it follows the cartridge, on port 1, whatever
+// player 1 has - the box is what their pad is plugged into.
 void apply_port_kinds_for(RuntimeState& state, PadKind first, PadKind second) {
+    apply_seats_to_ports(state, first, second);
+    if (state.genesis.wants_catalyst()) {
+        state.genesis.port1().set_kind(
+            mercury::genesis::ControllerPort::Kind::heartbeat_catalyst);
+    }
+}
+
+void apply_seats_to_ports(RuntimeState& state, PadKind first, PadKind second) {
     using Kind = mercury::genesis::ControllerPort::Kind;
     const auto to_kind = [](PadKind kind) { return port_kind_of(kind); };
     const PadKind seat[2] = {first, second};
@@ -3850,6 +3881,25 @@ void write_diagnostic_log(RuntimeState& state) {
         << "\n";
     out << "loaded    : " << (state.rom_loaded ? "yes" : "NO - nothing is running") << "\n";
     out << "paused    : " << (state.paused ? "yes" : "no") << "\n\n";
+
+    // The exercise box, when a HeartBeat game has it plugged in: whether the
+    // game is talking to it, and what it is being told.
+    if (catalyst_plugged_in(state)) {
+        const auto& box = state.genesis.port1().catalyst();
+        const auto& seen = box.activity();
+        const auto clock = box.clock();
+        out << "-- HeartBeat Catalyst (port 1) ------------------------------\n";
+        out << "bytes from game  : " << seen.bytes_from_console << "\n";
+        out << "bytes to game    : " << seen.bytes_to_console << "\n";
+        out << "polls            : " << seen.polls << "\n";
+        out << "bytes lost       : " << seen.overruns << "\n";
+        out << "pedals           : " << static_cast<int>(box.pedal_speed()) << " rpm\n";
+        out << "pulse            : " << static_cast<int>(box.heart_rate()) << "\n";
+        out << "memory           : " << (box.memory_lost() ? "new, not set up yet" : "set up") << "\n";
+        out << "clock (year-1900): " << static_cast<int>(clock.year) << "-"
+            << static_cast<int>(clock.month) << "-" << static_cast<int>(clock.day) << " "
+            << static_cast<int>(clock.hour) << ":" << static_cast<int>(clock.minute) << "\n\n";
+    }
 
     // The Miracle Piano, if one is plugged in. Reported before the
     // cartridge check because "is my keyboard reaching the game" is a
@@ -5001,6 +5051,20 @@ const wchar_t* pad_row_name(PadKind kind, PadButton button) {
     return pad_button_name(button);
 }
 
+// Set while one of the four HeartBeat games is in: player 1's extra buttons
+// are the exercise bike, and the Input tab says which is which.
+bool g_catalyst_rows = false;
+
+const wchar_t* catalyst_row_name(PadButton button) {
+    switch (button) {
+        case PadButton::x: return L"X: pedal slower";
+        case PadButton::y: return L"Y: pedal faster";
+        case PadButton::z: return L"Z: pulse up";
+        case PadButton::mode: return L"Mode: pulse down";
+        default: return pad_button_name(button);
+    }
+}
+
 // Title bar and menus follow the app's own theme rather than the system's.
 // The background brush each menu is currently using.
 //
@@ -5813,6 +5877,57 @@ std::filesystem::path battery_path(const RuntimeState& state) {
     return directory / (name + (eeprom ? L".eep" : L".srm"));
 }
 
+// The exercise box keeps its own memory, not the cartridge's: the four games
+// share the players and workouts in it. So it is one file, whichever of them
+// is running.
+std::filesystem::path catalyst_path(const RuntimeState& state) {
+    auto directory = state.save_folders[kSaveGenesis].empty()
+                         ? recent_file_path().parent_path() / L"saves"
+                         : state.save_folders[kSaveGenesis];
+    std::error_code ignored;
+    std::filesystem::create_directories(directory, ignored);
+    return directory / L"HeartBeat Catalyst.sav";
+}
+
+std::uint64_t seconds_since_1970() {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
+                                          std::chrono::system_clock::now().time_since_epoch())
+                                          .count());
+}
+
+void flush_catalyst(RuntimeState& state) {
+    if (!catalyst_plugged_in(state)) {
+        return;
+    }
+    auto& box = state.genesis.port1().catalyst();
+    if (!box.dirty()) {
+        return;
+    }
+    const auto bytes = box.snapshot(seconds_since_1970());
+    std::ofstream out(catalyst_path(state), std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+    if (out) {
+        box.clear_dirty();
+    }
+}
+
+// The box as it was left, its clock moved on by the time since. No file, or
+// one that is not the box's, is a new box: the game sets it up.
+void restore_catalyst(RuntimeState& state) {
+    if (!catalyst_plugged_in(state)) {
+        return;
+    }
+    auto& box = state.genesis.port1().catalyst();
+    std::ifstream in(catalyst_path(state), std::ios::binary);
+    const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)),
+                                          std::istreambuf_iterator<char>());
+    if (!box.restore(bytes, seconds_since_1970())) {
+        box.clear_memory();
+        box.clear_dirty();
+    }
+}
+
 bool cartridge_has_battery(const RuntimeState& state) {
     if (!state.rom_loaded) {
         return false;
@@ -5830,6 +5945,7 @@ void flush_battery(RuntimeState& state, bool force) {
     if (!state.rom_loaded || g_netplay_joined) {
         return;
     }
+    flush_catalyst(state);
     std::vector<std::uint8_t> bytes;
     if (state.machine == Machine::genesis) {
         if (!state.genesis.battery_backed() || (!force && !state.genesis.battery_dirty())) {
@@ -5860,6 +5976,7 @@ void flush_battery(RuntimeState& state, bool force) {
 }
 
 void restore_battery(RuntimeState& state) {
+    restore_catalyst(state);
     const auto path = battery_path(state);
     std::ifstream in(path, std::ios::binary);
     if (!in) {
@@ -5901,7 +6018,18 @@ bool load_machine_state(RuntimeState& state, const std::vector<std::uint8_t>& bl
         return state.game_gear.load_state_blob(blob, error);
     }
     if (!state.genesis.cd_mode()) {
-        return state.genesis.load_state_blob(blob, error);
+        // The exercise box's clock is a clock: it does not go back to when the
+        // state was made. Its memory does, like a cartridge's save, because
+        // the game keeps the list of what is in it in the console's own RAM.
+        const bool boxed = catalyst_plugged_in(state);
+        const auto clock = state.genesis.port1().catalyst().clock();
+        if (!state.genesis.load_state_blob(blob, error)) {
+            return false;
+        }
+        if (boxed) {
+            state.genesis.port1().catalyst().set_clock(clock);
+        }
+        return true;
     }
     // Anything saved and not yet written goes out first: putting the card
     // back below also clears the "needs writing" flag.
@@ -6769,6 +6897,7 @@ void unload_rom(RuntimeState& state) {
     state.xterm_reset_frames = 0;
     // A gun the game had plugged in goes with it.
     release_auto_gun(state);
+    return_catalyst_pad(state);
     // The history belongs to the cartridge that is going away.
     state.rewind_history.clear();
     state.rewind_countdown = 0;
@@ -7143,6 +7272,68 @@ void apply_auto_gun(RuntimeState& state) {
     state.auto_gun_active = true;
 }
 
+// --- the HeartBeat Catalyst games (issue #71) ---------------------------------
+
+void return_catalyst_pad(RuntimeState& state) {
+    g_catalyst_rows = false;
+    if (!state.auto_pad_active) {
+        return;
+    }
+    // Only if it is still there - see release_auto_gun.
+    if (state.players[0].kind == PadKind::six_button) {
+        state.players[0].kind = state.auto_pad_saved_kind;
+        state.players[0].device = state.auto_pad_saved_device;
+    }
+    state.auto_pad_active = false;
+}
+
+// X and Y turn the pedals, Z and Mode change the pulse, so whoever plays one of
+// the four needs a pad with those buttons. Most players have one already: it
+// is the default. Netplay seats come from the host, so a session is left alone.
+void lend_catalyst_pad(RuntimeState& state) {
+    return_catalyst_pad(state);
+    state.catalyst_speed_shown = 0;
+    g_catalyst_rows = state.machine == Machine::genesis && state.genesis.wants_catalyst();
+    if (!g_catalyst_rows || state.netplay.active() ||
+        state.players[0].kind == PadKind::six_button) {
+        return;
+    }
+    auto& input = state.players[0];
+    state.auto_pad_saved_kind = input.kind;
+    state.auto_pad_saved_device = input.device;
+    input.kind = PadKind::six_button;
+    if (input.device == InputDevice::mouse) {
+        input.device = InputDevice::keyboard;
+        resolve_automatic_device(input, state.players[1]);
+    }
+    state.auto_pad_active = true;
+}
+
+void announce_catalyst(RuntimeState& state) {
+    if (!catalyst_plugged_in(state)) {
+        return;
+    }
+    set_status(state, L"HeartBeat Catalyst plugged in: Y pedals faster, X slower, "
+                      L"Z raises the pulse, Mode lowers it");
+    // Four buttons to read, and nothing on the game's own screen says so.
+    state.status_frames_remaining = 600;
+}
+
+// The pedals stay where they are put and only one of the games shows the
+// speed, so say it while it is being changed.
+void show_pedal_speed(RuntimeState& state) {
+    if (!catalyst_plugged_in(state)) {
+        return;
+    }
+    const auto& box = state.genesis.port1().catalyst();
+    if (box.pedal_speed() == state.catalyst_speed_shown) {
+        return;
+    }
+    state.catalyst_speed_shown = box.pedal_speed();
+    set_status(state, L"Pedals " + std::to_wstring(box.pedal_speed()) + L" rpm, pulse " +
+                          std::to_wstring(box.heart_rate()));
+}
+
 void announce_auto_gun(RuntimeState& state);
 
 // Emulation > Plug in light guns by game. Takes effect on the game that is
@@ -7210,6 +7401,7 @@ void finish_loading_machine(RuntimeState& state, Machine machine,
     state.warned_no_32x_bios = false;
     // A gun game gets its gun; the last game's gun, if it had one, goes.
     apply_auto_gun(state);
+    lend_catalyst_pad(state);
     if (machine == Machine::genesis) {
         apply_port_kinds(state);
     }
@@ -7249,6 +7441,7 @@ void finish_loading_machine(RuntimeState& state, Machine machine,
         announce_sms_port1(state);
     }
     announce_auto_gun(state);
+    announce_catalyst(state);
     // Both halves of a Gear Link run the same cartridge, so opening one here
     // opens it on the other console too. Nothing to mirror without a file.
     if (!path.empty()) {
@@ -9531,7 +9724,11 @@ void draw_pad_picture(const ConfigDraft& draft, DRAWITEMSTRUCT* item) {
         text.left += 6;
         text.right -= 6;
         SetTextColor(dc, theme.text);
-        DrawTextW(dc, pad_row_name(shown, button), -1, &text,
+        DrawTextW(dc,
+                  player == 0 && g_catalyst_rows && shown == PadKind::six_button
+                      ? catalyst_row_name(button)
+                      : pad_row_name(shown, button),
+                  -1, &text,
                   DT_LEFT | DT_SINGLELINE | DT_VCENTER);
         const bool on_pad = device_is_gamepad(input.device);
         const bool on_di = input.device == InputDevice::dinput;
@@ -10036,6 +10233,9 @@ INT_PTR CALLBACK configure_proc(HWND dialog, UINT message, WPARAM wparam, LPARAM
                     // that is now their own choice, and nothing is put back.
                     if (state.auto_gun_active && state.players[1].kind != state.auto_gun_kind) {
                         state.auto_gun_active = false;
+                    }
+                    if (state.auto_pad_active && state.players[0].kind != PadKind::six_button) {
+                        state.auto_pad_active = false;
                     }
                     state.sms_port1 = draft->sms_port1;
                     update_sms_port1(state);
@@ -11930,6 +12130,7 @@ void tick_fps(RuntimeState& state) {
 void after_frame(RuntimeState& state) {
     tick_fps(state);
     drain_logs(state);
+    show_pedal_speed(state);
     // Flush the cartridge battery a few seconds after the last write rather
     // than only on exit: a crash or a pulled plug should not cost a save the
     // game already thinks it has made.
@@ -12836,6 +13037,11 @@ SavedInputChoice piano_saved_input(const RuntimeState& state, int player) {
     if (player == 1 && state.auto_gun_active && state.players[1].kind == state.auto_gun_kind) {
         choice.kind = state.auto_gun_saved_kind;
         choice.device = state.auto_gun_saved_device;
+    }
+    // And for the six-button pad a HeartBeat game lent player 1.
+    if (player == 0 && state.auto_pad_active && state.players[0].kind == PadKind::six_button) {
+        choice.kind = state.auto_pad_saved_kind;
+        choice.device = state.auto_pad_saved_device;
     }
     return choice;
 }

@@ -49,6 +49,11 @@
   starts; GenX did not answer, so the game showed an error for a moment and
   then crashed. GenX now gives this cartridge the answer it looks for, and
   it goes through the intro, title, team select and fights normally.
+- **Star Odyssey** (issue #72) was a black screen. Its cartridge has its own
+  way of switching ROM banks and of turning its save memory on, and the game
+  uses both in its very first instructions. GenX now has that board: the
+  intro, title, menus and game run, and its three save slots are kept in a
+  save file like any other game's.
 
 ## v1.1.9 (2026-12-20)
 

@@ -352,6 +352,9 @@ private:
     // the controllers in the ports are never part of a state - and leaves the
     // box as it is, apart from whatever it was in the middle of saying.
     static constexpr std::uint8_t kMediaCatalyst = 0x08;
+    // The SF-004 board's registers (issue #72), at the very end as well: only
+    // a cartridge that has the board carries them.
+    static constexpr std::uint8_t kMediaSf004 = 0x10;
 
     template <typename Archive>
     void visit_state(Archive& ar, std::uint32_t version, std::uint8_t media) {
@@ -439,6 +442,9 @@ private:
             port1_.catalyst().visit_state(ar);
         } else if constexpr (Archive::loading()) {
             port1_.catalyst().reset_link();
+        }
+        if ((media & kMediaSf004) != 0) {
+            ar(sf004_);
         }
         if constexpr (Archive::loading()) {
             sanitize_loaded();
@@ -577,6 +583,13 @@ private:
     // 64KB blocks - see kMenuMulticarts in genesis.cpp. Its bank lives in
     // block_base_/block_count_ below, which states already carry.
     bool menu_multicart_ = false;
+    // THE SF-004 BOARD (issue #72, Star Odyssey): its own bank registers, in
+    // the ROM's own addresses - see sf004_write. Saved, all four bytes.
+    bool sf004_board_ = false;
+    std::array<std::uint8_t, 4> sf004_{};
+    enum : std::size_t { kSf004Ram, kSf004Mode, kSf004Base, kSf004Locked };
+    void sf004_write(std::uint32_t address, std::uint8_t value) noexcept;
+    [[nodiscard]] std::uint32_t sf004_map(std::uint32_t address) const noexcept;
     void menu_multicart_write(std::uint32_t address) noexcept;
     bool realtec_board_ = false;
     bool realtec_boot_ = false;

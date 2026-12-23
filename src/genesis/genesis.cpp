@@ -2,6 +2,7 @@
 
 #include "mercury/genesis/game_quirks.hpp"
 #include "mercury/core/save_state.hpp"
+#include <algorithm>
 
 #include <cstdlib>
 #include <sstream>
@@ -335,6 +336,8 @@ void Genesis::reset_internal(bool power_on) noexcept {
     block_base_ = 0;
     block_count_ = 0;
     or_bank_ = 0;
+    // Save RAM is on and the first 256KB is showing, unlocked.
+    sf004_ = {1, 0, 0, 0};
     // The echo chip's latches: every read the game makes follows its own
     // write, so what they hold at power-on is never seen.
     echo_latches_ = {};
@@ -709,6 +712,8 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
         wants_catalyst_ = std::string_view(reinterpret_cast<const char*>(image.data()), image.size())
                               .find(kHello) != std::string_view::npos;
     }
+    // The SF-004 board, by the product code in the header.
+    sf004_board_ = cartridge_.header().serial.find("SF-004") != std::string::npos;
     if (const char* e = std::getenv("MERCURY_NO_REALTEC"); e != nullptr && e[0] != '0') {
         realtec_board_ = false;
     }
@@ -829,6 +834,9 @@ std::uint32_t Genesis::map_rom(std::uint32_t address) const noexcept {
         const auto& game = multicart_games_[multicart_game_];
         return game.first + (address & (game.second - 1));
     }
+    if (sf004_board_) {
+        return sf004_map(address);
+    }
     if (realtec_board_ || menu_multicart_) {
         const auto size = static_cast<std::uint32_t>(cartridge_.rom().size());
         if (realtec_boot_) {
@@ -914,12 +922,69 @@ void Genesis::menu_multicart_write(std::uint32_t address) noexcept {
     block_count_ = block == 0 ? 0 : 64;
 }
 
+// THE SF-004 BOARD (issue #72): Super Fighter Team's Star Odyssey. Three
+// registers, written at $xD00-$xFFF of the first 64KB - in the middle of the
+// ROM - with bits 8-11 of the address choosing which:
+//   $D  bit 7: save RAM at $200000 on;
+//   $E  bits 5-6: what $000000-$1FFFFF shows - 0 the first 256KB over and
+//       over (as from reset), 1 the ROM from the chosen bank up to $13FFFF,
+//       2 nothing. Bit 7 clear also locks all three until the next reset;
+//   $F  bits 4-6: the bank, in 256KB steps. This also shows it (1 above).
+// Reading $A130xx gives the bank back in bits 4-6. $200000 up is the whole
+// ROM from its start, whatever the registers say.
+//
+// The game cannot start without any of this. Its first instructions work the
+// register addresses out of what $A130xx reads, take more of them from bank
+// 6, and leave $0E in save RAM at $206001; then they show bank 1 and start
+// the program there, which reads $206001 back to find register $E again.
+// The rest is the board as MAME describes it.
+void Genesis::sf004_write(std::uint32_t address, std::uint8_t value) noexcept {
+    if (sf004_[kSf004Locked] != 0) {
+        return;
+    }
+    switch ((address >> 8) & 0x0F) {
+        case 0x0D:
+            sf004_[kSf004Ram] = value >> 7;
+            return;
+        case 0x0E:
+            sf004_[kSf004Mode] = (value & 0x20) != 0 ? 2 : (value & 0x40) != 0 ? 1 : 0;
+            sf004_[kSf004Locked] = (value & 0x80) != 0 ? 0 : 1;
+            return;
+        case 0x0F:
+            sf004_[kSf004Base] = (value >> 4) & 0x07;
+            sf004_[kSf004Mode] = 1;
+            return;
+        default:
+            return;
+    }
+}
+
+std::uint32_t Genesis::sf004_map(std::uint32_t address) const noexcept {
+    constexpr std::uint32_t kNothing = 0xFFFFFFFF;  // reads as open bus
+    if (address >= 0x200000) {
+        return address & 0x1FFFFF;
+    }
+    if (sf004_[kSf004Mode] == 0) {
+        return address & 0x3FFFF;
+    }
+    if (sf004_[kSf004Mode] == 1 && address < 0x140000) {
+        return (sf004_[kSf004Base] * 0x40000u + address) & 0x1FFFFF;
+    }
+    return kNothing;
+}
+
 std::uint32_t Genesis::sram_offset(std::uint32_t address) const noexcept {
+    if (sf004_board_) {
+        return address & 0xFFFF;
+    }
     const auto base = forced_sram_ ? forced_sram_start_ : cartridge_.header().sram_start;
     return (address - base) & 0xFFFF;
 }
 
 bool Genesis::in_sram(std::uint32_t address) const noexcept {
+    if (sf004_board_) {
+        return sf004_[kSf004Ram] != 0 && (address & 0xFF0000) == 0x200000;
+    }
     // A cartridge whose header lies about its battery RAM gets the window from
     // the quirk table instead, and skips the header-derived tests entirely.
     if (forced_sram_) {
@@ -1019,6 +1084,10 @@ std::uint16_t Genesis::read16(std::uint32_t address) noexcept {
     // output on bit 0 (see the byte path).
     if (t5740_board_ && (address & 0xFFFF00) == 0xA13000) {
         return spi_eeprom_.data_out() ? 0x0001 : 0x0000;
+    }
+    // The SF-004 board gives its bank back anywhere in $A130xx.
+    if (sf004_board_ && (address & 0xFFFF00) == 0xA13000) {
+        return static_cast<std::uint16_t>(sf004_[kSf004Base] << 4);
     }
     // A protection chip's fixed answers (kProtectedCarts) - none at all for
     // any cartridge not on that list.
@@ -1407,6 +1476,10 @@ void Genesis::write16(std::uint32_t address, std::uint16_t value) noexcept {
             sram_[offset] = static_cast<std::uint8_t>(value >> 8);
             sram_[(offset + 1) & 0xFFFF] = static_cast<std::uint8_t>(value & 0xFF);
             battery_dirty_ = true;
+        } else if (sf004_board_) {
+            if (address < 0x10000) {
+                sf004_write(address, static_cast<std::uint8_t>(value));
+            }
         } else {
             note_hidden_sram_write(address);
             if (in_hidden_sram(address)) {
@@ -1672,6 +1745,12 @@ void Genesis::write8(std::uint32_t address, std::uint8_t value) noexcept {
         if (in_sram(address)) {
             sram_[sram_offset(address)] = value;
             battery_dirty_ = true;
+            return;
+        }
+        if (sf004_board_) {
+            if (address < 0x10000) {
+                sf004_write(address, value);
+            }
             return;
         }
         note_hidden_sram_write(address);
@@ -2333,6 +2412,9 @@ std::uint8_t Genesis::state_media() const noexcept {
     if (port1_.kind() == ControllerPort::Kind::heartbeat_catalyst) {
         media |= kMediaCatalyst;
     }
+    if (sf004_board_) {
+        media |= kMediaSf004;
+    }
     return media;
 }
 
@@ -2388,7 +2470,8 @@ bool Genesis::battery_backed() const noexcept {
     // The header's own flag, the quirk table's forced window for the carts whose
     // headers lie about it, and "the game has actually driven the EEPROM" - a
     // cart can carry one without the header admitting it.
-    return cartridge_.header().has_sram || forced_sram_ || eeprom_.ever_used() || t5740_board_;
+    return cartridge_.header().has_sram || forced_sram_ || eeprom_.ever_used() || t5740_board_ ||
+           sf004_board_;
 }
 
 std::vector<std::uint8_t> Genesis::battery_snapshot() const {
@@ -2472,6 +2555,11 @@ void Genesis::sanitize_loaded() noexcept {
     // The OR bank register is not in a state (see kProtectedCarts): a loaded
     // machine has it clear, as it is at every point but inside one routine.
     or_bank_ = 0;
+    // The SF-004 registers: what a write to them can leave.
+    sf004_[kSf004Ram] &= 0x01;
+    sf004_[kSf004Mode] = std::min<std::uint8_t>(sf004_[kSf004Mode], 2);
+    sf004_[kSf004Base] &= 0x07;
+    sf004_[kSf004Locked] &= 0x01;
     // Only a game the cartridge has; zero for every other cartridge.
     if (multicart_game_ >= multicart_count_) {
         multicart_game_ = 0;
@@ -2550,7 +2638,8 @@ bool Genesis::load_state_blob(const std::vector<std::uint8_t>& blob, std::string
                                    : "save state was made with a Sega CD disc in";
             return false;
         }
-        if (((media & kMediaSvp) != 0) != svp_.present()) {
+        if (((media & kMediaSvp) != 0) != svp_.present() ||
+            ((media & kMediaSf004) != 0) != sf004_board_) {
             error = "save state belongs to a different cartridge";
             return false;
         }

@@ -424,6 +424,16 @@ void Cartridge::write(std::uint16_t address, std::uint8_t value) noexcept {
         return;
     }
 
+    // A cartridge of 32KB or less is all there in the first two slots and has
+    // no bank chip: writes to those two registers reach nothing. FA Tetris
+    // (issue #77) clears RAM up to $FFFF as it starts, and lost its second
+    // 16KB to the zero that left in $FFFE. $FFFC and slot 2 stay as they were:
+    // a small homebrew game can still page save RAM in there.
+    if (rom_.bytes.size() <= 2 * kBankSize && (address == MapperState::kSlot0RegisterAddress ||
+                                               address == MapperState::kSlot1RegisterAddress)) {
+        return;
+    }
+
     if (mapper_.handles_register(address)) {
         mapper_.write_register(address, value);
     }

@@ -62,6 +62,11 @@
   answered the video chip at one address only, where a real console repeats
   it over a whole range: the game turns off a layer through one of the
   repeats, and without it the title stayed on the screen during the stages.
+- **FA Tetris (Korea)** for the Master System (issue #77) was a black screen.
+  It is a 32KB cartridge with no bank switching, and it clears the memory up
+  to the very end when it starts, where bigger cartridges have their bank
+  registers. GenX took that as an order to switch and swapped out half of the
+  game. Cartridges of 32KB and less now keep their ROM where it is.
 
 ## v1.1.9 (2026-12-20)
 

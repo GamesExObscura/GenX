@@ -305,6 +305,14 @@ target_link_libraries(heartbeat_catalyst_tests PRIVATE mercury)
 
 add_test(NAME heartbeat_catalyst_tests COMMAND heartbeat_catalyst_tests)
 
+add_executable(team_player_tests
+    src/tests/team_player_tests.cpp
+)
+
+target_link_libraries(team_player_tests PRIVATE mercury)
+
+add_test(NAME team_player_tests COMMAND team_player_tests)
+
 add_executable(gear_link_tests
     src/tests/gear_link_tests.cpp
 )

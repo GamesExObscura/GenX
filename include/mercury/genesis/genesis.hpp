@@ -201,6 +201,10 @@ private:
     [[nodiscard]] std::uint32_t sram_offset(std::uint32_t address) const noexcept;
     [[nodiscard]] std::uint32_t map_rom(std::uint32_t address) const noexcept;
     [[nodiscard]] bool serial_eeprom_cart() const noexcept;
+    // The save chip's pins on this cartridge's board. See kSaveChipCarts.
+    enum class SaveChipWiring : std::uint8_t { unknown, sega, ea, nba_jam, acclaim };
+    void find_save_chip() noexcept;
+    void eeprom_write(std::uint32_t address, std::uint16_t value, bool word) noexcept;
     [[nodiscard]] std::uint8_t eeprom_level() const noexcept;
     [[nodiscard]] bool in_hidden_sram(std::uint32_t address) const noexcept;
     void note_hidden_sram_write(std::uint32_t address) noexcept;
@@ -372,6 +376,9 @@ private:
     // Things in the controller ports. An old state that knows nothing of them
     // can still put the console itself back.
     static constexpr std::uint8_t kMediaInPorts = kMediaCatalyst | kMediaTeamPlayer;
+    // A serial save chip of more than 256 bytes: the rest of it, at the very
+    // end. States of those games from before GenX knew the chips load too.
+    static constexpr std::uint8_t kMediaLargeSaveChip = 0x40;
 
     template <typename Archive>
     void visit_state(Archive& ar, std::uint32_t version, std::uint8_t media) {
@@ -474,6 +481,9 @@ private:
         } else if constexpr (Archive::loading()) {
             put_team_players(0);
         }
+        if ((media & kMediaLargeSaveChip) != 0) {
+            eeprom_.visit_large_state(ar);
+        }
         if constexpr (Archive::loading()) {
             sanitize_loaded();
         }
@@ -567,8 +577,8 @@ private:
     std::uint32_t forced_sram_start_ = 0;
     std::uint32_t forced_sram_end_ = 0;
     SerialEeprom eeprom_;
-    // The board's wiring, from the cartridge; not part of a state.
-    bool eeprom_replies_on_bit1_ = false;
+    // From the cartridge; not part of a state.
+    SaveChipWiring save_chip_wiring_ = SaveChipWiring::unknown;
     // WATERMELON'S T-5740 BOARD (Pier Solar), found by the header's product
     // code. Its registers sit in the $A130xx block: $A13003/05/07 page any of
     // sixteen 512KB banks into $280000/$300000/$380000, $A13009 drives the SPI
@@ -766,6 +776,11 @@ public:
     // "waiting for WHAT" - and the addresses it reads answer that directly,
     // where staring at the PC only says where it is stuck.
     void set_trace_reads(bool on) noexcept { trace_reads_ = on; }
+    // A serial save chip was driven on a cartridge kSaveChipCarts doesn't list,
+    // so it is taken for the usual chip on the usual pins.
+    [[nodiscard]] bool unknown_save_chip_used() const noexcept {
+        return save_chip_wiring_ == SaveChipWiring::unknown && eeprom_.ever_used();
+    }
     [[nodiscard]] const std::map<std::uint32_t, std::uint64_t>& read_tally() const noexcept {
         return read_tally_;
     }

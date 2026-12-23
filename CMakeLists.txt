@@ -313,6 +313,14 @@ target_link_libraries(team_player_tests PRIVATE mercury)
 
 add_test(NAME team_player_tests COMMAND team_player_tests)
 
+add_executable(save_chip_tests
+    src/tests/save_chip_tests.cpp
+)
+
+target_link_libraries(save_chip_tests PRIVATE mercury)
+
+add_test(NAME save_chip_tests COMMAND save_chip_tests)
+
 add_executable(gear_link_tests
     src/tests/gear_link_tests.cpp
 )

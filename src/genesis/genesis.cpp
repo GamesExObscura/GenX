@@ -531,7 +531,8 @@ Genesis::LoadResult Genesis::load_cd(const std::filesystem::path& disc,
     cd_mode_ = true;
     wants_catalyst_ = false;
     team_player_port_ = team_player_port_of(segacd_->disc().header());
-    eeprom_replies_on_bit1_ = false;
+    save_chip_wiring_ = SaveChipWiring::unknown;
+    eeprom_.insert(SerialEeprom::Chip::k24c02);
     cd_attached_ = false;
     t5740_board_ = false;
     realtec_board_ = false;
@@ -720,9 +721,10 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
     if (const char* e = std::getenv("MERCURY_NO_T5740"); e != nullptr && e[0] != '0') {
         t5740_board_ = false;
     }
-    if (t5740_board_) {
-        std::fill(sram_.begin(), sram_.end(), std::uint8_t{0xFF});
-    }
+    // A new cartridge brings its own save memory. The last one's stayed behind
+    // here until 1.2.0, so a game with no save file yet was shown the save of
+    // whatever had been open before it.
+    std::fill(sram_.begin(), sram_.end(), std::uint8_t{0xFF});
     // Realtec's board, from the image (is_realtec_image). MERCURY_NO_REALTEC=1
     // maps the ROM flat instead, for an A/B.
     realtec_board_ = is_realtec_image(cartridge_.rom());
@@ -736,8 +738,7 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
                               .find(kHello) != std::string_view::npos;
     }
     team_player_port_ = team_player_port_of(cartridge_.rom());
-    // NBA Jam's own wiring of its save chip - see eeprom_level.
-    eeprom_replies_on_bit1_ = cartridge_.header().serial.find("T-081326") != std::string::npos;
+    find_save_chip();
     // The SF-004 board, by the product code in the header.
     sf004_board_ = cartridge_.header().serial.find("SF-004") != std::string::npos;
     if (const char* e = std::getenv("MERCURY_NO_REALTEC"); e != nullptr && e[0] != '0') {
@@ -827,6 +828,9 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
 // parallel RAM at all - that is a serial EEPROM, which answers on one or two
 // byte addresses. The header has no way to say so, so the width is the tell.
 bool Genesis::serial_eeprom_cart() const noexcept {
+    if (save_chip_wiring_ != SaveChipWiring::unknown) {
+        return true;
+    }
     const auto& header = cartridge_.header();
     // The window also has to be where a device would actually sit. Some headers
     // carry a byte-wide window at a nonsense address inside the ROM - Sports
@@ -834,6 +838,79 @@ bool Genesis::serial_eeprom_cart() const noexcept {
     // real program data.
     return header.has_sram && (header.sram_end - header.sram_start) < 2 &&
            header.sram_start >= kHiddenSramBase && header.sram_start <= 0x20FFFF;
+}
+
+// WHICH SAVE CHIP, AND WHICH PINS. Read out of each game's own routines, as the
+// headers say nothing useful: some declare one byte, some a byte in the middle
+// of the ROM, most of these nothing at all.
+//   sega     $200001: data bit 0, clock bit 1, both ways.
+//   ea       words at $200000: data bit 7, clock bit 6 (Rings of Power $42EBA).
+//   nba_jam  words at $200000: written as sega, but answered on bit 1. The game
+//            asks again until the chip acknowledges, so with the answer on bit
+//            0 it waited for ever on a black screen after its logos ($13FA06).
+//   acclaim  a byte each: clock at $200000, data at $200001, bit 0 of both.
+// The chip follows from how a game addresses it. Acclaim's put address bits 8-10
+// in the device byte (NBA Jam TE $AFA), but College Slam and Frank Thomas send
+// two address bytes ($12A6); Sega's and EA's send no device byte ($43042).
+void Genesis::find_save_chip() noexcept {
+    using Chip = SerialEeprom::Chip;
+    using Wiring = SaveChipWiring;
+    struct SaveChipCart {
+        std::string_view serial;
+        Wiring wiring;
+        Chip chip;
+    };
+    static constexpr SaveChipCart kSaveChipCarts[] = {
+        {"MK-1215", Wiring::sega, Chip::kX24c01},      // Evander Holyfield's Boxing
+        {"MK-1228", Wiring::sega, Chip::kX24c01},      // Greatest Heavyweights
+        {"G-4060", Wiring::sega, Chip::kX24c01},       // Wonder Boy in Monster World
+        {"00001211", Wiring::sega, Chip::kX24c01},     // Sports Talk Baseball
+        {"T-50176", Wiring::ea, Chip::kX24c01},        // Rings of Power
+        {"T-50396", Wiring::ea, Chip::kX24c01},        // NHLPA Hockey 93
+        {"T-50446", Wiring::ea, Chip::kX24c01},        // John Madden Football '93
+        {"T-50516", Wiring::ea, Chip::kX24c01},        // ...Championship Edition
+        {"T-50606", Wiring::ea, Chip::kX24c01},        // Bill Walsh College Football
+        {"T-081326", Wiring::nba_jam, Chip::k24c02},   // NBA Jam
+        {"T-081276", Wiring::acclaim, Chip::k24c16},   // NFL Quarterback Club
+        {"T-81406", Wiring::acclaim, Chip::k24c16},    // NBA Jam TE, Blockbuster II
+        {"T-081586", Wiring::acclaim, Chip::k24c16},   // NFL Quarterback Club 96
+        {"T-81476", Wiring::acclaim, Chip::k24c65},    // Frank Thomas Baseball
+        {"T-81576", Wiring::acclaim, Chip::k24c65},    // College Slam
+    };
+    save_chip_wiring_ = Wiring::unknown;
+    auto chip = Chip::k24c02;
+    for (const auto& cart : kSaveChipCarts) {
+        if (cartridge_.header().serial.find(cart.serial) != std::string::npos) {
+            save_chip_wiring_ = cart.wiring;
+            chip = cart.chip;
+        }
+    }
+    eeprom_.insert(chip);
+}
+
+// A write to the chip's two addresses. The 68000 puts a byte on both halves of
+// the bus, so an even address and a word's high byte are the same thing here.
+void Genesis::eeprom_write(std::uint32_t address, std::uint16_t value, bool word) noexcept {
+    battery_dirty_ = true;
+    switch (save_chip_wiring_) {
+        case SaveChipWiring::ea:
+            eeprom_.write_lines((value & 0x80) != 0, (value & 0x40) != 0);
+            return;
+        case SaveChipWiring::acclaim:
+            if (word) {
+                eeprom_.write_lines((value & 0x0001) != 0, (value & 0x0100) != 0);
+            } else if ((address & 1) != 0) {
+                eeprom_.write_lines((value & 0x01) != 0, eeprom_.scl());
+            } else {
+                eeprom_.write_lines(eeprom_.sda(), (value & 0x01) != 0);
+            }
+            return;
+        case SaveChipWiring::unknown:
+        case SaveChipWiring::sega:
+        case SaveChipWiring::nba_jam:
+            break;
+    }
+    eeprom_.write_byte(static_cast<std::uint8_t>(value & 0xFF));
 }
 
 void Genesis::log_traced_read(std::uint32_t address) const noexcept {
@@ -1076,7 +1153,7 @@ bool Genesis::in_sram(std::uint32_t address) const noexcept {
 bool Genesis::in_hidden_sram(std::uint32_t address) const noexcept {
     // A cart that declares the device gets it straight away; one that hides it
     // has to write there first, so the window cannot shadow ROM until then.
-    if (eeprom_replies_on_bit1_) {
+    if (save_chip_wiring_ != SaveChipWiring::unknown) {
         return address >= kHiddenSramBase && address <= kHiddenSramEnd;
     }
     if (serial_eeprom_cart()) {
@@ -1087,18 +1164,15 @@ bool Genesis::in_hidden_sram(std::uint32_t address) const noexcept {
            address >= kHiddenSramBase && address <= kHiddenSramEnd;
 }
 
-// What a read of the save chip's address gives back. On most boards its data
-// line comes back on bit 0, the bit it is written on. NBA JAM (T-081326) has it
-// on bit 1 instead, writes and reads whole words at $200000 although its
-// header says $200001, and asks again until the chip acknowledges: read the
-// usual way, bit 1 is always high and the game waits for ever on a black
-// screen after its logos (the loop at $13FA06).
+// What a read of the save chip's address gives back: its data line, on the bit
+// that board has it on, and everything else high.
 std::uint8_t Genesis::eeprom_level() const noexcept {
-    const std::uint8_t byte = eeprom_.read_byte();
-    if (!eeprom_replies_on_bit1_) {
-        return byte;
+    if (eeprom_.level()) {
+        return 0xFF;
     }
-    return (byte & 0x01) != 0 ? 0xFF : 0xFD;
+    return save_chip_wiring_ == SaveChipWiring::ea        ? 0x7F
+           : save_chip_wiring_ == SaveChipWiring::nba_jam ? 0xFD
+                                                          : 0xFE;
 }
 
 void Genesis::note_hidden_sram_write(std::uint32_t address) noexcept {
@@ -1569,8 +1643,9 @@ void Genesis::write16(std::uint32_t address, std::uint16_t value) noexcept {
         } else {
             note_hidden_sram_write(address);
             if (in_hidden_sram(address)) {
-                eeprom_.write_byte(static_cast<std::uint8_t>(value & 0xFF));
-                battery_dirty_ = true;
+                eeprom_write(address, value, true);
+            } else if (trace_reads_) {
+                ++dropped_rom_writes_[address];  // see the byte path
             }
         }
         return;  // ROM is not writable
@@ -1841,8 +1916,7 @@ void Genesis::write8(std::uint32_t address, std::uint8_t value) noexcept {
         }
         note_hidden_sram_write(address);
         if (in_hidden_sram(address)) {
-            eeprom_.write_byte(value);
-            battery_dirty_ = true;
+            eeprom_write(address, value, false);
             return;
         }
         // Nothing claimed it. Record where, so a game whose save silently
@@ -2505,6 +2579,9 @@ std::uint8_t Genesis::state_media() const noexcept {
         port2_.kind() == ControllerPort::Kind::team_player) {
         media |= kMediaTeamPlayer;
     }
+    if (eeprom_.large()) {
+        media |= kMediaLargeSaveChip;
+    }
     return media;
 }
 
@@ -2569,8 +2646,7 @@ std::vector<std::uint8_t> Genesis::battery_snapshot() const {
         return segacd_->backup_ram();
     }
     if (battery_is_eeprom()) {
-        const auto& storage = eeprom_.storage();
-        return std::vector<std::uint8_t>(storage.begin(), storage.end());
+        return std::vector<std::uint8_t>(eeprom_.storage(), eeprom_.storage() + eeprom_.size());
     }
     return sram_;
 }
@@ -2749,7 +2825,7 @@ bool Genesis::load_state_blob(const std::vector<std::uint8_t>& blob, std::string
             error = "save state is truncated or corrupt";
             return false;
         }
-    } else if ((state_media() & ~kMediaInPorts) != 0) {
+    } else if ((state_media() & ~(kMediaInPorts | kMediaLargeSaveChip)) != 0) {
         // A version 4 state never held the SVP, the 32X or the Sega CD, so it
         // cannot put this machine back where it was.
         error = "save state is from a build that could not save this game's extra hardware";
@@ -2767,7 +2843,8 @@ bool Genesis::load_state_blob(const std::vector<std::uint8_t>& blob, std::string
             return false;
         }
         if (((media & kMediaSvp) != 0) != svp_.present() ||
-            ((media & kMediaSf004) != 0) != sf004_board_) {
+            ((media & kMediaSf004) != 0) != sf004_board_ ||
+            ((media & kMediaLargeSaveChip) != 0 && !eeprom_.large())) {
             error = "save state belongs to a different cartridge";
             return false;
         }

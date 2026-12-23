@@ -3067,6 +3067,126 @@ void dump_screen_state(const mercury::genesis::Vdp& vdp, const std::filesystem::
 // player 1's pad may no longer be where the game reads it. Prints, for each
 // way, whether pressing player 1's buttons after the load still does anything,
 // and whether the game plays on as it did when nobody presses anything.
+// --play-check: does this game get anywhere, judged on its own? The library
+// sweeps compare a build with the one before it, and to them a game that was
+// already broken is "identical" - NBA Jam, NHL 98 and Buck Rogers never got into
+// play and every sweep passed them. This plays a cartridge with a mix of
+// buttons and says what happened:
+//   black    the longest run of frames with an all-black (one-colour) picture
+//   still    the longest run in which the picture did not change at all
+//   end      how long either had lasted when the run stopped
+//   exc      exceptions no game means to take: bus, address, illegal, zero
+//            divide, privilege, line A and line F
+//   lost     writes at $200000 and up that no save memory or chip took
+//   chip     a save chip was driven that kSaveChipCarts does not know
+//   saved    bytes of save memory in use at the end
+// and with --out writes six pictures of the run side by side, to be LOOKED at:
+// no number here can tell a menu from a game.
+int run_play_check(const std::filesystem::path& rom, int frames, const std::filesystem::path& out) {
+    using mercury::genesis::Button;
+    auto owner = std::make_unique<mercury::genesis::Genesis>();
+    auto& machine = *owner;
+    const auto loaded = load_image(machine, rom);
+    if (!loaded.loaded) {
+        std::printf("PLAY|NOLOAD|%s\n", loaded.message.c_str());
+        return 1;
+    }
+    machine.set_trace_reads(true);
+    // START to get through titles and menus, then less and less of it, so a
+    // game is not paused half the time; the other buttons and directions in
+    // between, held long enough to move something.
+    struct Step { int frames; const char* held; };
+    static constexpr Step kSteps[] = {{8, "s"}, {52, ""}, {8, "a"}, {42, ""}, {8, "c"}, {32, ""},
+                                      {30, "r"}, {10, ""}, {8, "s"}, {52, ""}, {8, "b"}, {32, ""},
+                                      {30, "d"}, {10, ""}, {8, "a"}, {42, ""}, {40, "rb"}, {20, "ra"},
+                                      {10, ""}, {30, "l"}, {10, ""}, {8, "c"}, {32, ""}, {20, "u"}, {10, ""}};
+    static constexpr std::pair<char, Button> kLetters[] = {
+        {'u', Button::up}, {'d', Button::down}, {'l', Button::left}, {'r', Button::right},
+        {'a', Button::a},  {'b', Button::b},    {'c', Button::c},    {'s', Button::start}};
+    constexpr int kShots = 6;
+    constexpr int kThumbWide = 160;
+    constexpr int kThumbHigh = 120;
+    constexpr std::size_t kStride = mercury::genesis::Vdp::kMaxWidth * 3;
+    std::vector<std::uint8_t> strip(static_cast<std::size_t>(kShots * kThumbWide * kThumbHigh * 3), 0);
+    std::size_t step = 0;
+    int left = -200;  // nothing pressed for the first 200 frames
+    int black = 0, longest_black = 0, black_from = 0, still = 0, longest_still = 0, still_from = 0;
+    std::uint64_t last_picture = 0;
+    int pictures = 0;
+    for (int frame = 0; frame < frames; ++frame) {
+        const char* held = "";
+        if (left < 0) {
+            ++left;
+        } else {
+            held = kSteps[step].held;
+            // After 40 seconds only one START in four rounds of the list.
+            if (*held == 's' && frame > 2400 && (frame / 660) % 2 != 0) held = "";
+            if (++left >= kSteps[step].frames) {
+                left = 0;
+                step = (step + 1) % std::size(kSteps);
+            }
+        }
+        for (const auto& [letter, button] : kLetters) {
+            machine.port1().set_button(button, std::strchr(held, letter) != nullptr);
+        }
+        machine.run_frame();
+        const auto& vdp = machine.vdp();
+        const auto& pixels = vdp.frame_pixels();
+        const int width = static_cast<int>(vdp.screen_width());
+        const int height = static_cast<int>(vdp.screen_height());
+        std::uint64_t hash = 1469598103934665603ull;
+        bool one_colour = true;
+        for (int y = 0; y < height; ++y) {
+            const auto* row = pixels.data() + static_cast<std::size_t>(y) * kStride;
+            for (int x = 0; x < width * 3; x += 3) {
+                const std::uint32_t c = (row[x] << 16) | (row[x + 1] << 8) | row[x + 2];
+                hash = (hash ^ c) * 1099511628211ull;
+                one_colour = one_colour && row[x] == pixels[0] && row[x + 1] == pixels[1] && row[x + 2] == pixels[2];
+            }
+        }
+        black = one_colour ? black + 1 : 0;
+        if (black > longest_black) { longest_black = black; black_from = frame - black + 1; }
+        still = hash == last_picture ? still + 1 : 0;
+        if (still == 0) ++pictures;
+        last_picture = hash;
+        if (still > longest_still) { longest_still = still; still_from = frame - still + 1; }
+        for (int shot = 0; shot < kShots; ++shot) {
+            if (frame != frames * (shot + 1) / kShots - 1) continue;
+            for (int y = 0; y < kThumbHigh; ++y) {
+                const auto* row = pixels.data() +
+                                  static_cast<std::size_t>(y * height / kThumbHigh) * kStride;
+                for (int x = 0; x < kThumbWide; ++x) {
+                    const auto* from = row + static_cast<std::size_t>(x * width / kThumbWide) * 3;
+                    auto* to = strip.data() +
+                               static_cast<std::size_t>((y * kShots + shot) * kThumbWide + x) * 3;
+                    to[0] = from[0]; to[1] = from[1]; to[2] = from[2];
+                }
+            }
+        }
+    }
+    const auto& tally = machine.m68k().exception_tally();
+    unsigned long long exceptions = 0;
+    for (const std::size_t vector : {2u, 3u, 4u, 5u, 8u, 10u, 11u}) exceptions += tally[vector];
+    unsigned long long lost = 0;
+    std::uint32_t first_lost = 0;
+    for (const auto& [address, count] : machine.dropped_rom_writes()) {
+        if (address < 0x200000) continue;
+        if (lost == 0) first_lost = address;
+        lost += count;
+    }
+    std::size_t saved = 0;
+    if (machine.battery_backed()) {
+        for (const auto byte : machine.battery_snapshot()) saved += byte != 0xFF;
+    }
+    std::printf("PLAY|black %d@%d|still %d@%d|end black %d still %d|pictures %d|exc %llu|lost %llu@%06X|chip %s|saved %zu\n",
+                longest_black, black_from, longest_still, still_from, black, still, pictures, exceptions,
+                lost, first_lost, machine.unknown_save_chip_used() ? "UNKNOWN" : "-", saved);
+    if (!out.empty()) {
+        write_bmp24(out, strip, kShots * kThumbWide, kThumbHigh, kShots * kThumbWide);
+    }
+    return 0;
+}
+
 int run_state_plug_check(const std::filesystem::path& rom, int save_at) {
     using mercury::genesis::Button;
     using Kind = mercury::genesis::ControllerPort::Kind;
@@ -3342,6 +3462,7 @@ int main(int argc, char** argv) {
     bool summary = false;
     bool auto_input = false;
     bool state_check = false;
+    bool play_check = false;
     int state_at = 600;
     int state_distance = 180;
     bool trace = false;
@@ -3380,6 +3501,8 @@ int main(int argc, char** argv) {
             trace = true;
         } else if (arg == "--auto-input") {
             auto_input = true;
+        } else if (arg == "--play-check") {
+            play_check = true;
         } else if (arg == "--state-check") {
             state_check = true;
         } else if (arg == "--state-at" && i + 1 < argc) {
@@ -3432,6 +3555,9 @@ int main(int argc, char** argv) {
     }
     if (trace && !rom.empty()) {
         return run_trace(rom, frames, trace_from < 0 ? frames / 2 : trace_from, auto_input);
+    }
+    if (play_check && !rom.empty()) {
+        return run_play_check(rom, frames, shot);
     }
     if (summary && !rom.empty()) {
         // MERCURY_HOST_PROFILE=N samples this thread and prints the N busiest

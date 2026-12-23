@@ -38,7 +38,7 @@ struct QuirkEntry {
 // El. Viento looked like it needed charge_ea_time - it sat on a flat 2-colour
 // screen without it - but it was only waiting for a button press, and once the
 // test harness pressed one it reached 63.9% coverage either way.
-constexpr std::array<QuirkEntry, 11> kTable{{
+constexpr std::array<QuirkEntry, 19> kTable{{
     // NBA Live 98 (USA), serial "GM T-172186-00". Its header declares no
     // battery RAM - the SRAM tag is two spaces - but the game saves rosters and
     // settings. Without a window mapped it reads its save area as open bus and
@@ -181,6 +181,37 @@ constexpr std::array<QuirkEntry, 11> kTable{{
     // screen black. With it, the teams are right and the game plays. The ROM
     // is exactly 2MB, so the window shadows nothing.
     {"GMT17217600", GameQuirks{.force_sram = true,
+                               .sram_start = 0x200000, .sram_end = 0x20FFFF}},
+
+    // Eight more with battery RAM at 0x200000 that the header leaves out, found
+    // by giving every cartridge of 2MB or less that RAM and seeing which ones
+    // file something in it (tests/sram_scan). All are 2MB or less, so the
+    // window shadows nothing. (Puggsy writes there as well, to catch copiers:
+    // that one has to find nothing.)
+    //
+    // Buck Rogers (USA, Europe) writes its three save slots at power-on and
+    // reads them back; without the RAM it prints which byte was wrong and
+    // stays in a loop at $0022EC - it never got as far as its title screen.
+    {"GMT5028600", GameQuirks{.force_sram = true,
+                              .sram_start = 0x200000, .sram_end = 0x20FFFF}},
+    // The other seven play without it and forget everything: Might and Magic's
+    // party, PGA Tour Golf's players, the records and seasons of the rest.
+    // College Football USA 96 also drops "All Time Records" from its menu.
+    {"GMT5016601", GameQuirks{.force_sram = true,
+                              .sram_start = 0x200000, .sram_end = 0x20FFFF}},
+    {"GMT5008602", GameQuirks{.force_sram = true,
+                              .sram_start = 0x200000, .sram_end = 0x20FFFF}},
+    {"GMT17215601", GameQuirks{.force_sram = true,
+                               .sram_start = 0x200000, .sram_end = 0x20FFFF}},
+    {"GMT17204600", GameQuirks{.force_sram = true,
+                               .sram_start = 0x200000, .sram_end = 0x20FFFF}},
+    {"GMT17219600", GameQuirks{.force_sram = true,
+                               .sram_start = 0x200000, .sram_end = 0x20FFFF}},
+    // Summer Challenge and Winter Challenge (USA, Europe) (Unl), Accolade's
+    // like HardBall III: records at $200001, checksummed (Summer's at $006322).
+    {"GMACLD01300", GameQuirks{.force_sram = true,
+                               .sram_start = 0x200000, .sram_end = 0x20FFFF}},
+    {"GMACLD00700", GameQuirks{.force_sram = true,
                                .sram_start = 0x200000, .sram_end = 0x20FFFF}},
 
     // Pac-Man 2 - The New Adventures (USA), serial "GM T-14126-00" (issue #33).

@@ -8,8 +8,17 @@
 namespace mercury::genesis {
 
 // Serial (I2C) EEPROM, as fitted to a number of Mega Drive carts in place of
-// parallel battery RAM. Two pins live in one byte of ROM space - SDA on bit 0,
-// SCL on bit 1 - and the game bit-bangs the protocol by hand.
+// parallel battery RAM. Its two pins, data and clock, live on bits of ROM space
+// - which bits depends on the board, see kSaveChipCarts in genesis.cpp - and
+// the game bit-bangs the protocol by hand.
+//
+// The chips themselves differ in how they are told an address:
+//   k24c02   a device byte, 1010xxxR, then an address byte: 256 bytes.
+//   k24c16   the same, with three more address bits in the device byte: 2KB.
+//   k24c65   a device byte, then two address bytes: 8KB.
+//   kX24c01  no device byte. The first byte is seven address bits and the
+//            direction, and data follows at once: 128 bytes.
+// Taking one kind for another files every byte under the wrong address.
 //
 // The one detail that has to be right is that I2C is an OPEN DRAIN bus: neither
 // side ever drives the line high, they only pull it low against a pull-up. So
@@ -25,35 +34,68 @@ namespace mercury::genesis {
 //     and the detection test fails instead.
 class SerialEeprom {
 public:
-    static constexpr std::size_t kSize = 256;
+    enum class Chip : std::uint8_t { k24c02, k24c16, k24c65, kX24c01 };
+    static constexpr std::size_t kLargest = 8192;
 
+    // A new cartridge: this chip, erased.
+    void insert(Chip chip) noexcept;
+    // Power-on or RESET. The chip lets go of the bus and keeps what it holds.
     void reset() noexcept;
 
-    // Called on a write to the EEPROM byte. Bit 0 is SDA, bit 1 is SCL.
-    void write_byte(std::uint8_t value) noexcept;
+    // The two lines as the game drives them now.
+    void write_lines(bool sda, bool scl) noexcept;
+    // The usual board: bit 0 is SDA, bit 1 is SCL.
+    void write_byte(std::uint8_t value) noexcept {
+        write_lines((value & 0x01) != 0, (value & 0x02) != 0);
+    }
+    [[nodiscard]] bool scl() const noexcept { return scl_; }
+    [[nodiscard]] bool sda() const noexcept { return sda_; }
+    // The data line as anything on it sees it.
+    [[nodiscard]] bool level() const noexcept { return sda_ && !device_drives_low(); }
     // The level the game reads back: the wired-AND described above.
     [[nodiscard]] std::uint8_t read_byte() const noexcept;
     [[nodiscard]] bool ever_used() const noexcept { return used_; }
-    // The stored bytes, for writing a battery file out and reading one back in.
-    [[nodiscard]] const std::array<std::uint8_t, kSize>& storage() const noexcept {
-        return storage_;
+    [[nodiscard]] std::size_t size() const noexcept {
+        switch (chip_) {
+            case Chip::k24c16: return 2048;
+            case Chip::k24c65: return 8192;
+            case Chip::kX24c01: return 128;
+            case Chip::k24c02: break;
+        }
+        return 256;
     }
-    void restore_storage(const std::uint8_t* data, std::size_t size) noexcept {
-        std::memcpy(storage_.data(), data, size < kSize ? size : kSize);
+    // The stored bytes, size() of them, for writing a battery file out and
+    // reading one back in.
+    [[nodiscard]] const std::uint8_t* storage() const noexcept { return storage_.data(); }
+    void restore_storage(const std::uint8_t* data, std::size_t count) noexcept {
+        std::memcpy(storage_.data(), data, count < size() ? count : size());
         used_ = true;
     }
 
 private:
-    enum class Phase : std::uint8_t { idle, device, address, write_data, read_data };
+    enum class Phase : std::uint8_t { idle, device, address, write_data, read_data, address_high };
 
     void begin_transfer() noexcept;
-    void finish_byte(bool master_sda) noexcept;
+    void finish_byte() noexcept;
+    [[nodiscard]] std::size_t cell() const noexcept {
+        return ((static_cast<std::size_t>(page_) << 8) | address_) & (size() - 1);
+    }
+    void next_cell() noexcept {
+        if (++address_ == 0) {
+            ++page_;
+        }
+    }
     [[nodiscard]] bool device_drives_low() const noexcept;
 
   public:
     template <typename Archive>
     void visit_state(Archive& ar) {
-        ar(storage_);
+        std::array<std::uint8_t, 256> low{};
+        std::memcpy(low.data(), storage_.data(), low.size());
+        ar(low);
+        if constexpr (Archive::loading()) {
+            std::memcpy(storage_.data(), low.data(), low.size());
+        }
         ar(phase_);
         ar(scl_);
         ar(sda_);
@@ -65,9 +107,20 @@ private:
         ar(address_);
         ar(used_);
     }
+    // The rest of a chip of more than 256 bytes. States from before GenX knew
+    // these chips have no such block; what is in the chip then stays.
+    [[nodiscard]] bool large() const noexcept { return size() > 256; }
+    template <typename Archive>
+    void visit_large_state(Archive& ar) {
+        ar(page_);
+        for (std::size_t i = 256; i < size(); ++i) {
+            ar(storage_[i]);
+        }
+    }
 
   private:
-    std::array<std::uint8_t, kSize> storage_{};
+    Chip chip_ = Chip::k24c02;
+    std::array<std::uint8_t, kLargest> storage_{};
     Phase phase_ = Phase::idle;
     bool scl_ = true;
     bool sda_ = true;
@@ -77,6 +130,7 @@ private:
     std::uint8_t out_bit_ = 1;
     std::uint8_t counter_ = 0;
     std::uint8_t address_ = 0;
+    std::uint8_t page_ = 0;  // the address bits above the low eight
     bool used_ = false;
 };
 

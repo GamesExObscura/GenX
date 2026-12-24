@@ -21,6 +21,11 @@ constexpr std::uint32_t kSerialStatus = 0x04;
 // so the counter stands still - which is a real state a game can ask for, not
 // a gap here.
 constexpr std::uint32_t kTickDivisors[4] = {8, 32, 128, 0};
+
+// MERCURY_32X_NO_REFILL=1 makes emptying the cache free again, for an A/B.
+// MERCURY_32X_PURGE_TRACE=1 prints a line each time a program does it.
+const bool kNoRefill = std::getenv("MERCURY_32X_NO_REFILL") != nullptr;
+const bool kPurgeTrace = std::getenv("MERCURY_32X_PURGE_TRACE") != nullptr;
 }  // namespace
 
 void Sh2Peripherals::reset() noexcept {
@@ -137,6 +142,17 @@ void Sh2Peripherals::write8(std::uint32_t address, std::uint8_t value) noexcept 
             target = static_cast<std::uint16_t>((target & 0xFF00) | value);
             return;
         }
+        case kCacheControl:
+            regs_[offset] = value;
+            if ((value & kCachePurge) != 0) {
+                if (!kNoRefill) {
+                    refill_cycles_ = kLineFillCycles * kRefillLines;
+                }
+                if (kPurgeTrace) {
+                    std::fprintf(stderr, "[32x] cache emptied\n");
+                }
+            }
+            return;
         default:
             regs_[offset] = value;
             // The divider and the DMA controller have no "go" bit: writing

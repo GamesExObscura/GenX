@@ -352,10 +352,11 @@ class ThirtyTwoX {
 
     // THE STARTUP RACE, and it is not a detail.
     //
-    // The real boot ROM does not start the master immediately. It spins for
-    // roughly 0x10000 iterations first, so that the 68000's own startup has
-    // finished clearing work RAM and the communication ports before the
-    // master publishes "M_OK" into port 0 and jumps to the game.
+    // The real boot ROM does not start the master immediately. It spins, adds
+    // up the cartridge and copies the program first, so that the 68000's own
+    // startup has finished clearing work RAM, the communication ports and the
+    // frame buffers before the master publishes "M_OK" into port 0 and jumps
+    // to the game. startup_delay() is how long all that takes.
     //
     // Publishing the marker at once instead loses it: the 68000's startup
     // clears the port afterwards, the marker never comes back because it is
@@ -367,6 +368,14 @@ class ThirtyTwoX {
     // then publishes "S_OK" into port 2 and jumps to its own entry point.
     std::uint32_t master_delay_ = 0;
     bool slave_waiting_ = false;
+    [[nodiscard]] std::uint32_t startup_delay() const noexcept;
+    [[nodiscard]] std::uint32_t startup_copy_cycles() const noexcept;
+    void publish_checksum() noexcept;
+    // MERCURY_32X_START_TRACE only. Not part of a save state.
+    void trace_start(int which, bool executed, std::uint32_t pc,
+                     std::uint32_t position) noexcept;
+    std::uint64_t trace_clock_ = 0;
+    bool trace_entered_[2] = {false, false};
     // Scanlines left before the next horizontal interrupt.
     int hint_countdown_ = 0;
 

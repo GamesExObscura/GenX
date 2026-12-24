@@ -234,6 +234,30 @@ class Sh2Peripherals {
     // instead - see run_dma.
     void step_external_request(int channel) noexcept;
 
+    // What emptying the cache costs. There is no cache here, so code runs at
+    // full speed even straight after a program has thrown the cache away -
+    // when the real processor has to fetch every line of it from memory again.
+    // Games do that at the moments the processors are being handed new
+    // programs and are waiting on each other, which is where the time matters.
+    // NBA Jam Tournament Edition: the 68000 clears the message ports and reads
+    // them back to be sure; the slave, let go by that, empties its cache, jumps
+    // to its new program and posts "SI" there. Without this the message could
+    // land before the 68000's read-back, be taken for a failed write and be
+    // cleared, and all three waited for ever on a black screen.
+    //
+    // A charge for the next few lines, not a cache: eight lines is the length
+    // of code such a hand-over runs through. Taken by ThirtyTwoX::run after
+    // the instruction that did it, so it never outlives one and is not saved.
+    static constexpr std::uint32_t kCacheControl = 0x92;
+    static constexpr std::uint8_t kCachePurge = 0x10;
+    static constexpr std::uint32_t kLineFillCycles = 12;  // 16 bytes of SDRAM
+    static constexpr std::uint32_t kRefillLines = 8;
+    [[nodiscard]] std::uint32_t take_refill_cycles() noexcept {
+        const std::uint32_t cycles = refill_cycles_;
+        refill_cycles_ = 0;
+        return cycles;
+    }
+
     [[nodiscard]] std::uint64_t divides() const noexcept { return divides_; }
     [[nodiscard]] std::uint64_t dma_transfers() const noexcept { return dma_transfers_; }
     [[nodiscard]] std::uint64_t dma_bytes() const noexcept { return dma_bytes_; }
@@ -257,6 +281,11 @@ class Sh2Peripherals {
     }
     // Pay off whatever is owed, now.
     void settle() noexcept;
+
+private:
+    std::uint32_t refill_cycles_ = 0;  // see take_refill_cycles
+
+public:
 
     [[nodiscard]] std::uint16_t counter() const noexcept {
         const_cast<Sh2Peripherals*>(this)->settle();

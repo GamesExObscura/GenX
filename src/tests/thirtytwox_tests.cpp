@@ -504,9 +504,15 @@ void test_a_cartridge_boots_with_no_bios() {
     check_eq(unit.adapter().comm_read(0), 0x0000, "but no marker is published yet");
     check_eq(unit.master().registers().r[1], 0x00, "and the master has not run");
 
+    // As long as the real one takes: some five frames for a cartridge with
+    // nothing to add up. Five games were black, or stopped at the first press
+    // of START, when it was over in a fraction of one.
+    unit.run(1'900'000);
+    check_eq(unit.adapter().comm_read(0), 0x0000, "...nor for as long as the real start-up takes");
+
     // Past the delay the handshake completes: the master publishes "M_OK",
     // the slave sees it and answers "S_OK", and both run their own code.
-    unit.run(400'000);
+    unit.run(100'000);
     check_eq(unit.adapter().comm_read(0), 0x4D5F, "the master published M_ ...");
     check_eq(unit.adapter().comm_read(1), 0x4F4B, "... OK into port 0");
     check_eq(unit.adapter().comm_read(2), 0x535F, "the slave answered S_ ...");
@@ -516,6 +522,17 @@ void test_a_cartridge_boots_with_no_bios() {
     check_eq(unit.master().registers().r[2], 0x00, "the master did not run the slave's code");
     check_eq(static_cast<std::uint32_t>(unit.unimplemented_opcodes()), 0,
              "nothing unimplemented was executed");
+}
+
+void test_emptying_the_cache_costs_time() {
+    std::printf("a processor that empties its cache has to fetch its code again\n");
+    mercury::thirtytwox::Sh2Peripherals chip;
+    chip.reset();
+    chip.write8(0xFFFFFE92, 0x01);
+    check_eq(chip.take_refill_cycles(), 0, "switching the cache on costs nothing");
+    chip.write8(0xFFFFFE92, 0x11);
+    check(chip.take_refill_cycles() >= 90, "emptying it costs several line fills");
+    check_eq(chip.take_refill_cycles(), 0, "...once");
 }
 
 void test_a_mega_drive_cartridge_has_no_startup_header() {
@@ -1031,6 +1048,7 @@ int main() {
     test_the_adapter_is_free_when_a_mega_drive_game_runs();
     test_enabling_then_releasing_starts_both();
     test_a_cartridge_boots_with_no_bios();
+    test_emptying_the_cache_costs_time();
     test_a_mega_drive_cartridge_has_no_startup_header();
     test_both_processors_share_one_memory();
     test_the_68000_reaches_the_adapter_registers();

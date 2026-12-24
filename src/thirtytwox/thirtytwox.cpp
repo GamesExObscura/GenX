@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -26,6 +27,7 @@ constexpr std::size_t kHeaderSlaveVbr = 0x3EC;
 // The Mega Drive header's own checksum word. The boot ROM hands it to the
 // cartridge in a communication port, and a game may compare it.
 constexpr std::size_t kHeaderChecksum = 0x18E;
+constexpr std::size_t kHeaderRomEnd = 0x1A4;
 
 // What the boot ROM leaves in each processor before jumping to the game.
 //
@@ -47,19 +49,40 @@ constexpr std::uint16_t kOkHigh = 0x4F4B;  // "OK"
 constexpr std::uint16_t kMasterOkLow = 0x4D5F;  // "M_"
 constexpr std::uint16_t kSlaveOkLow = 0x535F;   // "S_"
 
-// How long the master waits before publishing its marker. The real stub
-// counts down 0x10000 times through a three-instruction loop; this is that
-// in cycles, and it only has to be long enough for the 68000 to finish
-// clearing memory. Roughly half a frame.
-// MERCURY_32X_STARTUP_DELAY overrides it (in cycles) for a measurement: when a
-// cartridge deadlocks in a two-sided handshake, "does it come out differently
-// if the SH-2s start earlier or later" is the question that says whether the
-// deadlock is a race at all.
-const std::uint32_t kStartupDelayCycles = [] {
+// How long the master takes before it publishes its marker, in SH-2 cycles.
+//
+// This was a flat half frame, on the reasoning that it only had to outlast the
+// 68000 clearing its memory. It does not do even that: the 68000 clears the
+// 32X's frame buffers as well, and a game whose SH-2 program takes the video
+// chip for itself straight away took it in the middle of that. The 68000 then
+// waited for ever on a buffer swap it was no longer allowed to make.
+// Motocross Championship, Tempo and Toughman Contest never drew a picture,
+// Shadow Squadron stuck at its menu and World Series Baseball went black.
+//
+// The real program first waits and clears memory, then adds up the whole
+// cartridge, then copies the game's program into 32X RAM. Timed over the
+// thirty games in the library (MERCURY_32X_START_TRACE, with the real files),
+// that is a fixed part, just under eight cycles for each word added up, and
+// two for each byte copied, to within a few hundred cycles for every one. The
+// sum is skipped when the header's own checksum is zero, as in BC Racers.
+constexpr std::uint32_t kStartupFixedCycles = 1967300;
+constexpr std::uint32_t kStartupCopyCyclesPerByte = 2;
+
+// MERCURY_32X_STARTUP_DELAY overrides the whole of it (in cycles) for a
+// measurement: when a cartridge deadlocks in a two-sided handshake, "does it
+// come out differently if the SH-2s start earlier or later" is the question
+// that says whether the deadlock is a race at all.
+const std::uint32_t kStartupDelayOverride = [] {
     const char* e = std::getenv("MERCURY_32X_STARTUP_DELAY");
     const long n = e == nullptr ? 0 : std::strtol(e, nullptr, 10);
-    return n > 0 ? static_cast<std::uint32_t>(n) : static_cast<std::uint32_t>(0x10000 * 3);
+    return n > 0 ? static_cast<std::uint32_t>(n) : std::uint32_t{0};
 }();
+
+// MERCURY_32X_START_TRACE=1 prints, in SH-2 cycles from the moment the pair is
+// released, when each processor first runs outside its boot ROM. With the real
+// firmware that is how long the firmware takes, which is what the synthesised
+// startup has to match.
+const bool kStartTrace = std::getenv("MERCURY_32X_START_TRACE") != nullptr;
 
 // Where the 68000's exception vectors point once the adapter is on: into the
 // cartridge's 32X-side code, six bytes per entry, which is one long jump.
@@ -68,9 +91,6 @@ constexpr std::uint32_t kTrampolineStride = 6;
 // The vector table proper ends here; the rest of the page is the two small
 // service routines a game can call.
 constexpr std::size_t kVectorTableEnd = 0xC0;
-// Level 4 - the Mega Drive's horizontal interrupt. The boot ROM leaves this
-// one at zero rather than pointing it at a trampoline.
-constexpr std::size_t kHorizontalVector = 0x70;
 
 void poke16(std::array<std::uint8_t, 0x100>& page, std::size_t at, std::uint16_t value) {
     page[at] = static_cast<std::uint8_t>(value >> 8);
@@ -400,20 +420,20 @@ void ThirtyTwoX::build_m68k_boot_page() noexcept {
         return;
     }
 
-    // Longword 0 is the initial stack pointer. Keep the cartridge's own,
-    // rather than the zero the real boot ROM leaves there: every 32X program
-    // sets its own stack early on, so the value is not load bearing, and a
-    // real stack pointer is the safer of the two if one ever is not set.
-    const std::uint32_t cartridge_stack = big_endian32(*rom_, 0);
-    poke32(m68k_boot_page_, 0, cartridge_stack);
+    // Longword 0, the initial stack pointer, is zero - what the real page has.
+    // The cartridge's own used to go there as the safer of the two, since every
+    // 32X program sets its stack early on. But games read this page as data
+    // too: starting a game in Shadow Squadron draws a sprite list through a
+    // null pointer. The zero word there says "no sprites"; the $00FF of a stack
+    // pointer said 255 of them, and the odd addresses that made froze the game.
 
     // Every other vector, reset included, points at its own six-byte slot in
-    // the cartridge. Vector n lands at $880200 + (n-1)*6.
+    // the cartridge. Vector n lands at $880200 + (n-1)*6. The Mega Drive's
+    // horizontal interrupt at $70 starts out the same, and can be written.
     for (std::size_t vector = 1; vector * 4 < kVectorTableEnd; ++vector) {
         poke32(m68k_boot_page_, vector * 4,
                kVectorTrampolines + static_cast<std::uint32_t>(vector - 1) * kTrampolineStride);
     }
-    poke32(m68k_boot_page_, kHorizontalVector, 0);
 
     // Past the table sit two routines a game may call into. Fill the whole
     // area with RTS first, so a call to anything not implemented returns
@@ -422,35 +442,44 @@ void ThirtyTwoX::build_m68k_boot_page() noexcept {
         poke16(m68k_boot_page_, at, 0x4E75);  // rts
     }
 
-    // $C0: write D0's low byte to (A1), then clear RV so the Mega Drive sees
-    // the cartridge again. notaz's PD testsuite ("32x md bios", issue #17)
-    // calls it with A1 pointing at work RAM and checks the byte arrived.
-    poke16(m68k_boot_page_, 0xC0, 0x1280);        // move.b d0,(a1)
-    poke16(m68k_boot_page_, 0xC2, 0x0239);        // andi.b #$FE,($A15107).l
-    poke16(m68k_boot_page_, 0xC4, 0x00FE);
-    poke32(m68k_boot_page_, 0xC6, 0x00A15107);
-    // ...and the RTS at $CA is already there.
+    // $C0: set RV, so the Mega Drive reaches the cartridge's own addresses,
+    // write D0's low byte to (A1), and clear RV again. notaz's PD testsuite
+    // ("32x md bios", issue #17) calls it with A1 pointing at work RAM and
+    // checks the byte arrived.
+    const auto set_rv = [this](std::size_t where) {
+        poke16(m68k_boot_page_, where, 0x0039);      // ori.b #1,($A15107).l
+        poke16(m68k_boot_page_, where + 2, 0x0001);
+        poke32(m68k_boot_page_, where + 4, 0x00A15107);
+    };
+    const auto clear_rv = [this](std::size_t where) {
+        poke16(m68k_boot_page_, where, 0x0239);      // andi.b #$FE,($A15107).l
+        poke16(m68k_boot_page_, where + 2, 0x00FE);
+        poke32(m68k_boot_page_, where + 4, 0x00A15107);
+    };
+    set_rv(0xC0);
+    poke16(m68k_boot_page_, 0xC8, 0x1280);        // move.b d0,(a1)
+    clear_rv(0xCA);
+    // ...and the RTS at $D2 is already there.
 
     // $D4 is the one service worth having: set the cartridge's ROM banking.
     // The caller points A0 at eight bytes and the routine writes them into
-    // the bank registers from $A130F1 upward, every other byte, then clears
-    // RV so the Mega Drive sees the cartridge again. Written out here from
-    // that contract rather than lifted from anywhere.
+    // the bank registers from $A130F1 upward, every other byte, with RV set
+    // for as long as that takes. Written out here from that contract rather
+    // than lifted from anywhere.
     std::size_t at = 0xD4;
     poke16(m68k_boot_page_, at, 0x48E7);          // movem.l d0/a1,-(sp)
     poke16(m68k_boot_page_, at + 2, 0x8040);
-    poke16(m68k_boot_page_, at + 4, 0x227C);      // movea.l #$A130F1,a1
-    poke32(m68k_boot_page_, at + 6, 0x00A130F1);
-    poke16(m68k_boot_page_, at + 10, 0x7007);     // moveq #7,d0
-    poke16(m68k_boot_page_, at + 12, 0x12D8);     // loop: move.b (a0)+,(a1)+
-    poke16(m68k_boot_page_, at + 14, 0x5289);     // addq.l #1,a1
-    poke16(m68k_boot_page_, at + 16, 0x51C8);     // dbra d0,loop
-    poke16(m68k_boot_page_, at + 18, 0xFFFA);
-    poke16(m68k_boot_page_, at + 20, 0x0239);     // andi.b #$FE,($A15107).l
-    poke16(m68k_boot_page_, at + 22, 0x00FE);
-    poke32(m68k_boot_page_, at + 24, 0x00A15107);
-    poke16(m68k_boot_page_, at + 28, 0x4CDF);     // movem.l (sp)+,d0/a1
-    poke16(m68k_boot_page_, at + 30, 0x0201);
+    set_rv(at + 4);
+    poke16(m68k_boot_page_, at + 12, 0x227C);     // movea.l #$A130F1,a1
+    poke32(m68k_boot_page_, at + 14, 0x00A130F1);
+    poke16(m68k_boot_page_, at + 18, 0x7007);     // moveq #7,d0
+    poke16(m68k_boot_page_, at + 20, 0x12D8);     // loop: move.b (a0)+,(a1)+
+    poke16(m68k_boot_page_, at + 22, 0x5289);     // addq.l #1,a1
+    poke16(m68k_boot_page_, at + 24, 0x51C8);     // dbra d0,loop
+    poke16(m68k_boot_page_, at + 26, 0xFFFA);
+    clear_rv(at + 28);
+    poke16(m68k_boot_page_, at + 36, 0x4CDF);     // movem.l (sp)+,d0/a1
+    poke16(m68k_boot_page_, at + 38, 0x0201);
     // and falls through to the RTS that already fills the rest.
 }
 
@@ -611,17 +640,42 @@ void ThirtyTwoX::run_boot_stub() noexcept {
 
     // Neither runs yet. The master waits out the startup delay; the slave
     // waits for the master's marker. See the note on master_delay_.
-    master_delay_ = kStartupDelayCycles;
+    master_delay_ = startup_delay();
     slave_waiting_ = true;
     master_.set_halted(true);
     slave_.set_halted(true);
-
-    if (rom_->size() > kHeaderChecksum + 1) {
-        adapter_.comm_write(kChecksumPort,
-                            static_cast<std::uint16_t>(
-                                (static_cast<std::uint16_t>((*rom_)[kHeaderChecksum]) << 8) |
-                                (*rom_)[kHeaderChecksum + 1]));
+    if (master_delay_ <= startup_copy_cycles()) {
+        publish_checksum();  // only with a short MERCURY_32X_STARTUP_DELAY
     }
+}
+
+std::uint32_t ThirtyTwoX::startup_copy_cycles() const noexcept {
+    // Nothing larger than 32X RAM can be copied into it.
+    return std::min<std::uint32_t>(startup_.size, Bus::kSdramSize) * kStartupCopyCyclesPerByte;
+}
+
+std::uint32_t ThirtyTwoX::startup_delay() const noexcept {
+    if (kStartupDelayOverride != 0) {
+        return kStartupDelayOverride;
+    }
+    std::uint32_t sum = 0;
+    if (((*rom_)[kHeaderChecksum] | (*rom_)[kHeaderChecksum + 1]) != 0) {
+        // From $200 to the end the header declares, and never more than the
+        // cartridge holds: a homebrew header may say anything there.
+        const std::uint32_t end = big_endian32(*rom_, kHeaderRomEnd);
+        const std::uint32_t held = static_cast<std::uint32_t>(rom_->size());
+        const std::uint32_t last = end > 0x200u && end < held ? end : held - 1;
+        const std::uint32_t words = (last - 0x200u) / 2 + 1;
+        sum = words * 8 - words / 17;
+    }
+    return kStartupFixedCycles + sum + startup_copy_cycles();
+}
+
+void ThirtyTwoX::publish_checksum() noexcept {
+    adapter_.comm_write(kChecksumPort,
+                        static_cast<std::uint16_t>(
+                            (static_cast<std::uint16_t>((*rom_)[kHeaderChecksum]) << 8) |
+                            (*rom_)[kHeaderChecksum + 1]));
 }
 
 void ThirtyTwoX::start_vblank() noexcept {
@@ -664,6 +718,18 @@ void ThirtyTwoX::end_vblank() noexcept {
     adapter_.end_vint_window();
 }
 
+void ThirtyTwoX::trace_start(int which, bool executed, std::uint32_t pc,
+                             std::uint32_t position) noexcept {
+    // Bits 27-29 of an address only choose how the cache treats it.
+    if (!executed || trace_entered_[which] || (pc & 0x07FFFFFFu) < Bus::kBootRomSize) {
+        return;
+    }
+    trace_entered_[which] = true;
+    std::fprintf(stderr, "x32start %s %s pc=%08X cycles=%llu copy=%u\n",
+                 bios_loaded_ ? "firmware" : "own", which == 0 ? "master" : "slave", pc,
+                 static_cast<unsigned long long>(trace_clock_ + position), startup_.size);
+}
+
 std::uint32_t ThirtyTwoX::run(std::uint32_t cycles) noexcept {
     if (!adapter_.enabled()) {
         // Inert. Not merely idle - this is the path every Mega Drive game
@@ -695,6 +761,8 @@ std::uint32_t ThirtyTwoX::run(std::uint32_t cycles) noexcept {
         // the BIOS would have done, from the cartridge's own header.
         run_boot_stub();
         released_ = true;
+        trace_clock_ = 0;
+        trace_entered_[0] = trace_entered_[1] = false;
     }
     // The fetch windows point into the cartridge, and a cartridge can be
     // swapped between slices. Cheap to drop - one bus question per processor
@@ -744,7 +812,13 @@ std::uint32_t ThirtyTwoX::run(std::uint32_t cycles) noexcept {
 
     // The startup handshake, resolved before any instruction runs this slice.
     if (master_delay_ > 0) {
+        // The sum is handed over when the adding up is done, before the copy.
+        const std::uint32_t before = master_delay_;
         master_delay_ = master_delay_ > cycles ? master_delay_ - cycles : 0;
+        if (const std::uint32_t copy = startup_copy_cycles();
+            before > copy && master_delay_ <= copy) {
+            publish_checksum();
+        }
         if (master_delay_ == 0) {
             adapter_.comm_write(kMasterOkPort, kMasterOkLow);
             adapter_.comm_write(kMasterOkPort + 1, kOkHigh);
@@ -778,7 +852,11 @@ std::uint32_t ThirtyTwoX::run(std::uint32_t cycles) noexcept {
         if (master_position <= slave_position) {
             bus_.set_active_sh2(0);
             offer(master_, 0);
-            const auto m = master_.step();
+            auto m = master_.step();
+            m.cycles += peripherals_[0].take_refill_cycles();
+            if (kStartTrace) {
+                trace_start(0, m.executed && master_delay_ == 0, m.pc_before, master_position);
+            }
             if (sh2_trace_) sh2_trace_(0, m, master_.registers());
             peripherals_[0].tick(m.cycles);
             // The 68000 -> SH-2 FIFO's request line, sampled between
@@ -803,7 +881,11 @@ std::uint32_t ThirtyTwoX::run(std::uint32_t cycles) noexcept {
         } else {
             bus_.set_active_sh2(1);
             offer(slave_, 1);
-            const auto s = slave_.step();
+            auto s = slave_.step();
+            s.cycles += peripherals_[1].take_refill_cycles();
+            if (kStartTrace) {
+                trace_start(1, s.executed && !slave_waiting_, s.pc_before, slave_position);
+            }
             if (sh2_trace_) sh2_trace_(1, s, slave_.registers());
             peripherals_[1].tick(s.cycles);
             if (adapter_.dreq_line()) {
@@ -832,7 +914,10 @@ std::uint32_t ThirtyTwoX::run(std::uint32_t cycles) noexcept {
             audio_paid = common;
         }
     }
-    return master_position < slave_position ? master_position : slave_position;
+    const std::uint32_t ran =
+        master_position < slave_position ? master_position : slave_position;
+    trace_clock_ += ran;
+    return ran;
 }
 
 std::string ThirtyTwoX::describe() const {

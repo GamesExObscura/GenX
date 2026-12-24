@@ -162,7 +162,8 @@
     and on the 32X NBA Jam Tournament Edition and NFL Quarterback Club.
     Each now has the right chip, connected the way its cartridge does it.
     Their saves are kept in a file ending in `.eep`, the bare contents of
-    the chip, instead of `.srm`.
+    the chip, instead of `.srm`. The two 32X games have "(32X)" in the name,
+    so that they and the Genesis versions don't overwrite each other's save.
   - **Sonic 3 & Knuckles** as one cartridge never saved.
   - Cartridges whose header says nothing about their save memory, or not
     all of it, now have it: Starflight, Buck Rogers, Barkley Shut Up and Jam

@@ -6054,6 +6054,12 @@ std::filesystem::path battery_path(const RuntimeState& state) {
     }
     const bool eeprom =
         state.machine == Machine::genesis && state.genesis.battery_is_eeprom();
+    // NBA Jam TE and NFL Quarterback Club came out on both systems, usually
+    // under one file name, and each wipes a save it does not recognise. No
+    // version before 1.2.0 wrote an .eep, so only those get the longer name.
+    if (eeprom && state.genesis.thirtytwox().startup().valid) {
+        name += L" (32X)";
+    }
     return directory / (name + (eeprom ? L".eep" : L".srm"));
 }
 

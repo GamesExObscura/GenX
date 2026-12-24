@@ -146,6 +146,33 @@ constexpr std::array<QuirkEntry, 26> kTable{{
     // Triple Play 96 (USA), serial "GM T-172026-04": the same engine and the
     // same empty Game Setup menu without it.
     {"GMT17202604", GameQuirks{.hint_raise_on_reload = true}},
+    // Bram Stoker's Dracula (USA), serial "GM T-93016 -01". Its V-int handler
+    // reads the V counter 350-odd cycles in and leaves the screen alone when it
+    // is still below $E1 ($019D50). On the console it has just stepped to $E1
+    // by then; stepping it at the end of the line gave $E0 every time, so the
+    // levels never drew the player or scrolled: a still picture with music.
+    {"GMT9301601", GameQuirks{.v_counter_steps_at_hblank = true}},
+
+    // Wheel of Fortune (USA), serial "GM T-83016 -00". Asked how many are to
+    // play, it waits for the counter to say $E0 before it shows its pointer.
+    // That is line 224's number, and the V-interrupt has the whole of line 224,
+    // so the wait only ever ends in the blank of the line before.
+    {"GMT8301600", GameQuirks{.v_counter_steps_at_hblank = true}},
+
+    // Shadow of the Beast II (USA, Europe), serial "GM T-50456 -00". The levels
+    // showed their top 53 lines and nothing under them: the chain that paints
+    // the sky down the screen ran one stage ahead of itself.
+    {"GMT5045600", GameQuirks{.hint_raise_on_reload = true}},
+
+    // 3 Ninjas Kick Back (USA), serial "GM T-113076-00". Black for good after
+    // choosing a player. Its V-int sets register 10 to 13, and the H-int
+    // handler writes 255 there and counts itself ($FFF1B0): the first of a
+    // frame only turns the picture on, and the SECOND runs the sound driver.
+    // The loader starts a tune and waits at $000ACC for the driver to take it.
+    // Under the default rule the 255 replaces the 13 of the second interrupt,
+    // which then never comes, so there was no sound driver and no end to the
+    // wait.
+    {"GMT11307600", GameQuirks{.hint_raise_on_reload = true}},
 
     // HardBall III (USA) (Unl), serial "GM ACLD012 -00". An Accolade cartridge
     // with battery RAM at 0x200000-0x20FFFF that its header declares as absent.

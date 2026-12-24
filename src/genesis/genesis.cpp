@@ -394,10 +394,15 @@ void Genesis::reset_internal(bool power_on) noexcept {
     // silently doing, harmlessly only because the two happened to agree.
     core::M68kCpu::set_charge_ea_time(cd_mode_ ? disc_charges_ea_time()
                                                : quirks.charge_ea_time);
-    vdp_.set_hint_raise_on_reload(quirks.hint_raise_on_reload);
+    // MERCURY_HINT_ON_RELOAD=1 (or 0) overrides the table, for an A/B.
+    const char* on_reload = std::getenv("MERCURY_HINT_ON_RELOAD");
+    vdp_.set_hint_raise_on_reload(on_reload != nullptr ? *on_reload == '1' : quirks.hint_raise_on_reload);
     vdp_.set_hint_reload_on_write(quirks.hint_reload_on_write);
     vdp_.set_hint_run_in_vblank(quirks.hint_run_in_vblank);
     vdp_.set_hint_count_active_only(quirks.hint_count_active_only);
+    // MERCURY_V_STEP=1 (or 0) overrides the table, for an A/B.
+    const char* v_step = std::getenv("MERCURY_V_STEP");
+    vdp_.set_v_counter_steps_at_hblank(v_step != nullptr ? *v_step == '1' : quirks.v_counter_steps_at_hblank);
     vdp_.set_blank_display_edges(quirks.blank_display_edges);
     vdp_.set_ignore_midscreen_blank(quirks.ignore_midscreen_blank);
     vdp_.set_render_at_hblank(cd_mode_ ? disc_renders_at_hblank() : quirks.render_at_hblank);

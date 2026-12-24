@@ -70,6 +70,8 @@ public:
     // See GameQuirks::hint_count_active_only.
     void set_hint_count_active_only(bool on) noexcept { hint_count_active_only_ = on; }
     [[nodiscard]] bool hint_count_active_only() const noexcept { return hint_count_active_only_; }
+    // See GameQuirks::v_counter_steps_at_hblank.
+    void set_v_counter_steps_at_hblank(bool on) noexcept { v_counter_steps_at_hblank_ = on; }
     // See GameQuirks::blank_display_edges.
     void set_blank_display_edges(bool on) noexcept { blank_display_edges_ = on; }
     // See GameQuirks::ignore_midscreen_blank.
@@ -329,6 +331,14 @@ public:
     // causes - writes that never arrive, and writes that arrive carrying zero -
     // and only a per-target count tells them apart.
     [[nodiscard]] std::uint64_t hint_raise_count() const noexcept { return hint_raise_count_; }
+    // How often register 10 changed between an H-interrupt and the reload that
+    // follows it under the default rule: the times hint_raise_on_reload would
+    // have made a difference. Zero means the game cannot tell the two apart.
+    [[nodiscard]] std::uint64_t hint_changed_reloads() const noexcept { return hint_changed_reloads_; }
+    // How often the counters were read in the part of a line where a console's
+    // V counter has stepped already: the times v_counter_steps_at_hblank would
+    // have made a difference.
+    [[nodiscard]] std::uint64_t late_v_reads() const noexcept { return late_v_reads_; }
     [[nodiscard]] std::uint64_t vram_write_count() const noexcept { return vram_write_count_; }
     [[nodiscard]] const std::array<std::uint64_t, 16>& vram_write_buckets() const noexcept {
         return vram_write_buckets_;
@@ -614,11 +624,15 @@ private:
     // somewhere nothing reads.
     std::array<std::uint64_t, 16> vram_write_buckets_{};
     std::uint64_t hint_raise_count_ = 0;
+    std::uint64_t hint_changed_reloads_ = 0;
+    std::uint64_t late_v_reads_ = 0;
+    std::uint8_t hint_raised_with_ = 0;
     std::uint64_t total_dma_cycles_ = 0;
     bool hint_raise_on_reload_ = false;
     bool hint_reload_on_write_ = false;
     bool hint_run_in_vblank_ = false;
     bool hint_count_active_only_ = false;
+    bool v_counter_steps_at_hblank_ = false;
     bool blank_display_edges_ = false;
     bool ignore_midscreen_blank_ = false;
     bool render_at_hblank_ = false;

@@ -50,6 +50,50 @@ int main() {
     // Interlace mode 1 is left as it was - see read_hv_counter.
     check_value(v_counter_at(104, 0x83), 0x68, "interlace mode 1 is unchanged");
 
+    // Bram Stoker's Dracula reads the counter late in line 224, from its V-int
+    // handler, and needs the $E1 a console has there by then.
+    for (const bool at_hblank : {false, true}) {
+        using mercury::genesis::Vdp;
+        Vdp vdp;
+        vdp.reset();
+        vdp.set_v_counter_steps_at_hblank(at_hblank);
+        vdp.write_control(0x8104);
+        vdp.write_control(0x8C81);
+        vdp.advance_cycles(224 * Vdp::kM68kCyclesPerLine + 350);
+        check_value(vdp.read_hv_counter() >> 8, 0xE0, "V counter before the blank of line 224");
+        vdp.advance_cycles(60);
+        check_value(vdp.read_hv_counter() >> 8, at_hblank ? 0xE1 : 0xE0,
+                    at_hblank ? "...and in it, stepped as the console does" : "...and in it, by default");
+        vdp.advance_cycles(37 * Vdp::kM68kCyclesPerLine);
+        check_value(vdp.read_hv_counter() >> 8, at_hblank ? 0x00 : 0xFF, "...and in the last line of the frame");
+    }
+
+    // 3 Ninjas Kick Back needs two H-interrupts a frame. Register 10 holds 13;
+    // the handler of the first writes 255, too late to change the second.
+    for (const bool on_reload : {false, true}) {
+        using mercury::genesis::Vdp;
+        Vdp vdp;
+        vdp.reset();
+        vdp.set_hint_raise_on_reload(on_reload);
+        vdp.write_control(0x8014);  // H-interrupt enabled
+        vdp.write_control(0x8104);
+        vdp.write_control(0x8A0D);
+        unsigned taken = 0;
+        for (int line = 0; line < 262 + 200; ++line) {
+            vdp.advance_cycles(Vdp::kM68kCyclesPerLine);
+            if (line < 262) {
+                vdp.acknowledge_horizontal_interrupt();  // settle into a frame
+                continue;
+            }
+            if (vdp.horizontal_interrupt_pending()) {
+                ++taken;
+                vdp.acknowledge_horizontal_interrupt();
+                vdp.write_control(0x8AFF);
+            }
+        }
+        check_value(taken, on_reload ? 2 : 1, on_reload ? "H-interrupts a frame, raised on the reload" : "H-interrupts a frame, by default");
+    }
+
     // THE HORIZONTAL SCROLL MODE IS TAKEN WHEN THE LINE BEGINS. Toy Story
     // switches register 11 to per-line scroll from its H-interrupt handler,
     // which runs after the chip has fetched that line's scroll. The line must

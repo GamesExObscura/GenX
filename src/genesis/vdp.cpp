@@ -581,15 +581,21 @@ std::uint16_t Vdp::read_hv_counter() noexcept {
     // V counter counts the visible lines then jumps backwards across the
     // blanking gap, which is why software can see the same value twice.
     std::uint32_t v = scanline_;
+    // H counter runs 0..0xB6 then 0xE4..0xFF in H40, 0..0x93 then 0xE9..0xFF in
+    // H32, so it is a piecewise map of the position within the line.
+    const std::uint32_t total = wide_mode() ? 211u : 171u;
+    std::uint32_t h = (cycles_into_line_ * total) / kM68kCyclesPerLine;
+    if (h >= (wide_mode() ? 0xA5u : 0x85u)) {
+        ++late_v_reads_;
+        if (v_counter_steps_at_hblank_) {
+            v = v + 1 >= lines_per_frame() ? 0 : v + 1;
+        }
+    }
     if (!pal_) {
         if (v > 0xEA) v -= 6;
     } else {
         if (v > 0x102) v -= 56;
     }
-    // H counter runs 0..0xB6 then 0xE4..0xFF in H40, 0..0x93 then 0xE9..0xFF in
-    // H32, so it is a piecewise map of the position within the line.
-    const std::uint32_t total = wide_mode() ? 211u : 171u;
-    std::uint32_t h = (cycles_into_line_ * total) / kM68kCyclesPerLine;
     const std::uint32_t visible = wide_mode() ? 0xB7u : 0x94u;
     if (h >= visible) {
         h += wide_mode() ? (0xE4u - 0xB7u) : (0xE9u - 0x94u);
@@ -1312,6 +1318,7 @@ bool Vdp::advance_cycles(std::uint32_t m68k_cycles) noexcept {
             bool expired = false;
             if (line_counter_ == 0) {
                 line_counter_ = registers_[kRegLineCounter];
+                hint_changed_reloads_ += hint_raised_with_ != line_counter_ ? 1 : 0;
                 if (hint_raise_on_reload_) {
                     expired = true;
                 }
@@ -1326,6 +1333,7 @@ bool Vdp::advance_cycles(std::uint32_t m68k_cycles) noexcept {
                 expired = true;
             }
             if (expired) {
+                hint_raised_with_ = registers_[kRegLineCounter];
                 // Counted separately from the interrupts the CPU actually
                 // takes: the request is a single level-triggered line, so if
                 // software does not acknowledge one before the next expiry the

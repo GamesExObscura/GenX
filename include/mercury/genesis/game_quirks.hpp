@@ -117,6 +117,14 @@ struct GameQuirks {
     // so it is per game until each of those has been looked at.
     bool hint_count_active_only = false;
 
+    // Step the V counter where the VDP does, as the horizontal blank begins
+    // (H counter $A5 in 40-cell mode, $85 in 32-cell), instead of at the end
+    // of the line. GenX raises the H-interrupt at the end of the line as well,
+    // so everything that reads the counter from an H-interrupt is right as it
+    // stands, and would be wrong with this. A game timing itself from the
+    // VERTICAL interrupt is the one that can tell.
+    bool v_counter_steps_at_hblank = false;
+
     // Draw each line at the start of its horizontal blank and take the next
     // line's full-screen vertical scroll there: see Vdp::set_render_at_hblank.
     // A cartridge's switch; a disc's comes from Genesis::disc_renders_at_hblank.

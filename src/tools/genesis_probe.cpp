@@ -3093,8 +3093,8 @@ void dump_screen_state(const mercury::genesis::Vdp& vdp, const std::filesystem::
 //   chip     a save chip was driven that kSaveChipCarts does not know
 //   saved    bytes of save memory in use at the end
 //   reload   times the two H-interrupt rules would differ (hint_raise_on_reload)
-//   vlate    V counter reads that v_counter_steps_at_hblank would have changed
-//            in the line the V-interrupt comes in
+//   vlate    counter reads late in a line, that v_counter_steps_at_hblank would
+//            have changed
 // and with --out writes six pictures of the run side by side, to be LOOKED at:
 // no number here can tell a menu from a game.
 int run_play_check(const std::filesystem::path& rom, int frames, const std::filesystem::path& out) {

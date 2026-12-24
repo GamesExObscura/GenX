@@ -94,6 +94,45 @@
 - **NHL 98** showed the wrong teams with broken pictures on Team Select and
   went to a black screen after it. The cartridge has save memory that its
   header doesn't mention; with it, the game plays and saves.
+- **Games that never got into play.** GenX was checked up to now by comparing
+  each version with the one before, which cannot find a game that never
+  worked. Every game is now also run by itself, with buttons pressed, and
+  looked at. These were broken in every version so far:
+  - **3 Ninjas Kick Back**: a black screen after choosing a player.
+  - **Bram Stoker's Dracula**: a still picture with music, and no player.
+  - **Gargoyles**: the first level stayed black and all lives were lost.
+  - **Shadow of the Beast II**: only the top quarter of the levels was drawn.
+  - **Wheel of Fortune**: no pointer, so the first question could not be
+    answered.
+  - **Zany Golf**: hung when asking which controller to use. This was a fault
+    in the 68000: a borrow was lost when taking a number apart in pieces.
+- **32X games without the BIOS files.** Motocross Championship, Tempo and
+  Toughman Contest were a black screen, World Series Baseball went black and
+  Shadow Squadron froze, unless the three BIOS files were there. GenX starts
+  the machine by itself when they are not, and did it much faster than the
+  real one, before the games were ready for it. It now takes as long.
+- **NBA Jam Tournament Edition for the 32X** stayed on a black screen after
+  its first pictures, with or without the BIOS files. It now plays and saves.
+- **NFL Quarterback Club for the 32X** had streaks across the top of its
+  menus where the logo belongs. The 32X's picture is now laid correctly over
+  a Genesis screen that is 256 dots wide instead of 320.
+- **Saved games.**
+  - Cartridges that save on a small chip instead of battery memory got
+    their data back damaged or not at all: Evander Holyfield's Boxing,
+    Greatest Heavyweights, Wonder Boy in Monster World, Sports Talk
+    Baseball, Rings of Power, NHLPA Hockey 93, the '93 John Madden games,
+    Bill Walsh College Football, NFL Quarterback Club and Quarterback Club
+    96, NBA Jam Tournament Edition, Frank Thomas Baseball and College Slam,
+    and on the 32X NBA Jam Tournament Edition and NFL Quarterback Club.
+    Each now has the right chip, connected the way its cartridge does it.
+    Their saves are kept in a file ending in `.eep`, the bare contents of
+    the chip, instead of `.srm`.
+  - **Sonic 3 & Knuckles** as one cartridge never saved.
+  - Cartridges whose header says nothing about their save memory, or not
+    all of it, now have it: Starflight, Buck Rogers, Barkley Shut Up and Jam
+    2 and Jack Nicklaus' Power Challenge Golf among them.
+  - Pressing RESET wiped the save chip, and starting another game without
+    closing GenX could carry the last game's save memory over into it.
 
 ## v1.1.9 (2026-12-20)
 

@@ -290,6 +290,19 @@ int main() {
         check((m.cpu.registers().sr & M68kCpu::kStatusZero) == 0, "TAS flags the value it read, not the value it wrote");
     }
 
+    {   // The Mega Drive's bus drops the write half; registers do not go near it.
+        Machine m;
+        m.boot({0x4AD0, 0x4AC1});  // tas (a0) / tas d1
+        m.cpu.set_tas_writes_memory(false);
+        m.cpu.mutable_registers().a[0] = 0x2000;
+        m.cpu.mutable_registers().d[1] = 0x01;
+        m.memory[0x2000] = 0x01;
+        (void)m.cpu.step();
+        check(m.memory[0x2000] == 0x01, "TAS leaves memory alone on a bus without the read-modify-write cycle");
+        (void)m.cpu.step();
+        check((m.cpu.registers().d[1] & 0xFF) == 0x81, "TAS on a register still sets bit 7");
+    }
+
     {   // TRAP takes its vector; ILLEGAL takes vector four.
         Machine m;
         m.boot({0x4E40});  // trap #0
@@ -347,6 +360,154 @@ int main() {
         m.cpu.mutable_registers().sr &= static_cast<std::uint16_t>(~M68kCpu::kStatusExtend);
         (void)m.cpu.step();
         check(m.cpu.registers().d[0] == 2, "SUBX.L subtracts without the extend bit");
+    }
+
+    {   // A carry that comes in can be the one that goes out: 0 - 0 - 1 borrows.
+        // Zany Golf takes 100s off a number until that happens, and hung.
+        Machine m;
+        m.boot({0x9101,    // subx.b d1, d0
+                0xD101,    // addx.b d1, d0
+                0x4000});  // negx.b d0
+        const auto sr = [&m] { return m.cpu.registers().sr; };
+        m.cpu.mutable_registers().sr |= M68kCpu::kStatusExtend;
+        (void)m.cpu.step();
+        check((m.cpu.registers().d[0] & 0xFF) == 0xFF && (sr() & M68kCpu::kStatusExtend) != 0 &&
+                  (sr() & M68kCpu::kStatusCarry) != 0,
+              "SUBX.B 0 - 0 - X borrows");
+        (void)m.cpu.step();
+        check((m.cpu.registers().d[0] & 0xFF) == 0 && (sr() & M68kCpu::kStatusExtend) != 0,
+              "ADDX.B $FF + 0 + X carries");
+        check((sr() & M68kCpu::kStatusZero) == 0, "...and a zero byte does not bring Z back");
+        (void)m.cpu.step();
+        check((m.cpu.registers().d[0] & 0xFF) == 0xFF && (sr() & M68kCpu::kStatusExtend) != 0,
+              "NEGX.B 0 - 0 - X borrows");
+    }
+
+    {   // Every pair of bytes, with X and Z each way, through everything that
+        // has a carry. What it should be is counted on the side in plain
+        // whole numbers, which have room for the answer.
+        struct Op {
+            std::uint16_t opcode;
+            const char* name;
+            bool subtract, extend, one_operand, keeps_x;
+        };
+        static constexpr Op kOps[] = {
+            {0xD001, "ADD.B", false, false, false, false}, {0xD101, "ADDX.B", false, true, false, false},
+            {0x9001, "SUB.B", true, false, false, false},  {0x9101, "SUBX.B", true, true, false, false},
+            {0xB001, "CMP.B", true, false, false, true},   {0x4400, "NEG.B", true, false, true, false},
+            {0x4000, "NEGX.B", true, true, true, false},
+        };
+        for (const auto& op : kOps) {
+            Machine m;
+            m.boot({op.opcode});
+            int wrong = 0;
+            for (int n = 0; n < 0x40000; ++n) {
+                const int d0 = n & 0xFF, d1 = (n >> 8) & 0xFF;
+                const bool x = (n & 0x10000) != 0, z = (n & 0x20000) != 0;
+                auto& r = m.cpu.mutable_registers();
+                r.pc = 0x1000;
+                r.d[0] = static_cast<std::uint32_t>(d0);
+                r.d[1] = static_cast<std::uint32_t>(d1);
+                r.sr = static_cast<std::uint16_t>(0x2700 | (x ? M68kCpu::kStatusExtend : 0) |
+                                                  (z ? M68kCpu::kStatusZero : 0));
+                (void)m.cpu.step();
+                const auto s = [](int v) { return v > 127 ? v - 256 : v; };
+                const int a = op.one_operand ? 0 : d0, b = op.one_operand ? d0 : d1;
+                const int in = op.extend && x ? 1 : 0;
+                const int whole = op.subtract ? a - b - in : a + b + in;
+                const int with_sign = op.subtract ? s(a) - s(b) - in : s(a) + s(b) + in;
+                const int byte = whole & 0xFF;
+                const bool carry = whole < 0 || whole > 0xFF;
+                const bool x_out = op.keeps_x ? x : carry;
+                const bool z_out = byte == 0 && (!op.extend || z);
+                const auto want = static_cast<std::uint16_t>(
+                    0x2700 | (x_out ? M68kCpu::kStatusExtend : 0) | (byte > 127 ? M68kCpu::kStatusNegative : 0) |
+                    (z_out ? M68kCpu::kStatusZero : 0) |
+                    (with_sign < -128 || with_sign > 127 ? M68kCpu::kStatusOverflow : 0) |
+                    (carry ? M68kCpu::kStatusCarry : 0));
+                const int left = op.keeps_x ? d0 : byte;
+                wrong += (r.sr != want || (r.d[0] & 0xFF) != static_cast<std::uint32_t>(left)) ? 1 : 0;
+            }
+            check(wrong == 0, std::string(op.name) + " is right for every pair of bytes");
+        }
+    }
+
+    {   // The shifts and rotates, every byte by every count up to eight.
+        for (int kind = 0; kind < 8; ++kind) {
+            static constexpr const char* kNames[8] = {"ASR.B", "LSR.B", "ROXR.B", "ROR.B",
+                                                      "ASL.B", "LSL.B", "ROXL.B", "ROL.B"};
+            const bool left = kind >= 4;
+            const int type = kind & 3;
+            Machine m;
+            m.boot({static_cast<std::uint16_t>(0xE220 | (left ? 0x100 : 0) | (type << 3))});  // by d1
+            int wrong = 0;
+            for (int n = 0; n < 0x200 * 9; ++n) {
+                const int value = n & 0xFF, count = n >> 9;
+                const bool x = (n & 0x100) != 0;
+                auto& r = m.cpu.mutable_registers();
+                r.pc = 0x1000;
+                r.d[0] = static_cast<std::uint32_t>(value);
+                r.d[1] = static_cast<std::uint32_t>(count);
+                r.sr = static_cast<std::uint16_t>(0x2700 | (x ? M68kCpu::kStatusExtend : 0));
+                (void)m.cpu.step();
+                // Laid out in a row of bits: the byte, with whatever is to be
+                // shifted in beside it.
+                const int xb = x ? 1 : 0;
+                int out = 0, carry = 0;
+                bool overflow = false;
+                if (type == 2) {  // nine bits going round, X the ninth
+                    const int ring = value | (xb << 8);
+                    const int by = count % 9;
+                    const int turned = (left ? (ring << by) | (ring >> (9 - by))
+                                             : (ring >> by) | (ring << (9 - by))) & 0x1FF;
+                    out = turned & 0xFF;
+                    carry = turned >> 8;
+                } else if (type == 3) {
+                    const int by = count % 8;
+                    out = ((left ? (value << by) | (value >> (8 - by)) : (value >> by) | (value << (8 - by)))) & 0xFF;
+                    carry = count == 0 ? 0 : left ? (out & 1) : (out >> 7);
+                } else if (left) {
+                    const int far = value << count;
+                    out = far & 0xFF;
+                    carry = count == 0 ? 0 : (far >> 8) & 1;
+                    if (type == 0) {  // the sign changes if the bits passing through it differ
+                        const int top = (value << count) >> 7 & ((2 << count) - 1);
+                        const int all = (2 << count) - 1;
+                        overflow = top != 0 && top != all;
+                    }
+                } else {
+                    const int wide = type == 0 && value > 127 ? value - 256 : value;
+                    out = (wide >> count) & 0xFF;
+                    carry = count == 0 ? 0 : (wide >> (count - 1)) & 1;
+                }
+                const bool x_out = type == 3 || count == 0 ? x : carry != 0;
+                const auto want = static_cast<std::uint16_t>(
+                    0x2700 | (x_out ? M68kCpu::kStatusExtend : 0) | (out > 127 ? M68kCpu::kStatusNegative : 0) |
+                    (out == 0 ? M68kCpu::kStatusZero : 0) | (overflow ? M68kCpu::kStatusOverflow : 0) |
+                    (carry != 0 ? M68kCpu::kStatusCarry : 0));
+                wrong += (r.sr != want || (r.d[0] & 0xFF) != static_cast<std::uint32_t>(out)) ? 1 : 0;
+            }
+            check(wrong == 0, std::string(kNames[kind]) + " is right for every byte and count" +
+                                  (wrong ? " (" + std::to_string(wrong) + " wrong)" : ""));
+        }
+    }
+
+    {   // The same carries at the two wider sizes, where the top bit moves.
+        Machine m;
+        m.boot({0x9141,    // subx.w d1, d0
+                0x9181,    // subx.l d1, d0
+                0xD181});  // addx.l d1, d0
+        m.cpu.mutable_registers().sr |= M68kCpu::kStatusExtend;
+        (void)m.cpu.step();
+        check(m.cpu.registers().d[0] == 0x0000FFFF && (m.cpu.registers().sr & M68kCpu::kStatusExtend) != 0,
+              "SUBX.W 0 - 0 - X borrows and leaves the top half");
+        m.cpu.mutable_registers().d[0] = 0;
+        (void)m.cpu.step();
+        check(m.cpu.registers().d[0] == 0xFFFFFFFF && (m.cpu.registers().sr & M68kCpu::kStatusExtend) != 0,
+              "SUBX.L 0 - 0 - X borrows");
+        (void)m.cpu.step();
+        check(m.cpu.registers().d[0] == 0 && (m.cpu.registers().sr & M68kCpu::kStatusExtend) != 0,
+              "ADDX.L $FFFFFFFF + 0 + X carries");
     }
 
     {   // BCD arithmetic works in decimal, not binary.

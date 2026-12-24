@@ -263,6 +263,12 @@ void Genesis::attach_buses() noexcept {
     m68k_bus.read8 = [this](std::uint32_t address) { return read8(address); };
     m68k_bus.write8 = [this](std::uint32_t address, std::uint8_t value) { write8(address, value); };
     m68k_.attach_bus(std::move(m68k_bus));
+    // Gargoyles does TAS on a byte in work RAM when the player is hit and takes
+    // a set top bit to mean the player is dead ($00137C). With the write done,
+    // the second hit killed - in the first two frames of the first level, for
+    // all five lives, before the picture had faded in.
+    // MERCURY_TAS_WRITES=1 puts the write back, for an A/B.
+    m68k_.set_tas_writes_memory(std::getenv("MERCURY_TAS_WRITES") != nullptr);
 
     mercury::core::Z80BusCallbacks z80_bus;
     z80_bus.read8 = [this](std::uint16_t address) { return z80_read(address); };

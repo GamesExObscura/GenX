@@ -73,6 +73,10 @@ enum class M68kException : std::uint8_t {
 class M68kCpu {
 public:
     void attach_bus(M68kBusCallbacks callbacks);
+    // TAS holds the bus for its read and its write as one cycle. A bus that
+    // does not know that kind of cycle drops the write half, and the Mega
+    // Drive's is one: there TAS on memory sets the flags and changes nothing.
+    void set_tas_writes_memory(bool on) noexcept { tas_writes_memory_ = on; }
     // Reset reads SSP from vector 0 and PC from vector 1, as the hardware does.
     void reset() noexcept;
 
@@ -230,6 +234,7 @@ private:
     }
 
   private:
+    bool tas_writes_memory_ = true;
     M68kBusCallbacks bus_{};
     M68kRegisters registers_{};
     bool halted_ = false;

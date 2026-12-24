@@ -496,8 +496,9 @@ void M68kCpu::set_logic_flags(std::uint32_t result, Size size) noexcept {
     set_flag(kStatusCarry, false);
 }
 
-// a + b = result. Overflow when both operands share a sign that the result
-// does not; carry when the unsigned sum wrapped.
+// a + b = result, or a + b + X. Overflow when both operands share a sign that
+// the result does not; the carry comes out of the top bit, worked out from the
+// result so that one coming IN is part of it: $FF + 0 + X carries.
 void M68kCpu::set_add_flags(std::uint32_t a, std::uint32_t b, std::uint32_t result, Size size) noexcept {
     if (address_error_) {
         return;
@@ -505,7 +506,7 @@ void M68kCpu::set_add_flags(std::uint32_t a, std::uint32_t b, std::uint32_t resu
     const auto mask = mask_of(size);
     const auto sign = sign_bit_of(size);
     const auto ma = a & mask, mb = b & mask, mr = result & mask;
-    const bool carry = (static_cast<std::uint64_t>(ma) + mb) > mask;
+    const bool carry = (((ma & mb) | ((ma | mb) & ~mr)) & sign) != 0;
     const bool overflow = ((~(ma ^ mb)) & (ma ^ mr) & sign) != 0;
     set_flag(kStatusNegative, (mr & sign) != 0);
     set_flag(kStatusZero, mr == 0);
@@ -514,7 +515,9 @@ void M68kCpu::set_add_flags(std::uint32_t a, std::uint32_t b, std::uint32_t resu
     set_flag(kStatusExtend, carry);
 }
 
-// a - b = result, where a is the destination. Borrow is a carry out.
+// a - b = result, or a - b - X, where a is the destination. Borrow is a carry
+// out, and as above it counts the one coming in: 0 - 0 - X borrows. Zany Golf
+// takes 100s off a two-byte number until that happens, and never stopped.
 void M68kCpu::set_sub_flags(std::uint32_t a, std::uint32_t b, std::uint32_t result, Size size) noexcept {
     if (address_error_) {
         return;
@@ -522,7 +525,7 @@ void M68kCpu::set_sub_flags(std::uint32_t a, std::uint32_t b, std::uint32_t resu
     const auto mask = mask_of(size);
     const auto sign = sign_bit_of(size);
     const auto ma = a & mask, mb = b & mask, mr = result & mask;
-    const bool borrow = mb > ma;
+    const bool borrow = (((mb & ~ma) | ((mb | ~ma) & mr)) & sign) != 0;
     const bool overflow = ((ma ^ mb) & (ma ^ mr) & sign) != 0;
     set_flag(kStatusNegative, (mr & sign) != 0);
     set_flag(kStatusZero, mr == 0);
@@ -908,6 +911,7 @@ M68kStepResult M68kCpu::step() noexcept {
                     dest_value = registers_.d[reg] & mask_of(size);
                 }
                 const std::uint32_t extend = flag(kStatusExtend) ? 1u : 0u;
+                const bool zero_so_far = flag(kStatusZero);
                 const auto result = subtract ? (dest_value - source_value - extend)
                                              : (dest_value + source_value + extend);
                 const auto masked = result & mask_of(size);
@@ -916,7 +920,7 @@ M68kStepResult M68kCpu::step() noexcept {
                 else set_add_flags(dest_value, source_value, result, size);
                 // Z is only ever cleared by these: a zero result leaves an
                 // earlier zero standing so a multi-word sum reports correctly.
-                set_flag(kStatusZero, flag(kStatusZero) && masked == 0);
+                set_flag(kStatusZero, zero_so_far && masked == 0);
                 cycles_this_step_ = memory ? 18 : 4;
                 handled = true;
                 break;
@@ -1802,7 +1806,9 @@ M68kStepResult M68kCpu::step() noexcept {
                 const auto value = read_operand(target, Size::byte);
                 if (address_error_) { handled = true; break; }
                 set_logic_flags(value, Size::byte);
-                write_operand(target, Size::byte, value | 0x80);
+                if (tas_writes_memory_ || ((opcode >> 3) & 0x07) == 0) {
+                    write_operand(target, Size::byte, value | 0x80);
+                }
                 cycles_this_step_ = 14;
                 handled = true;
             } else if ((opcode & 0xFFC0) == 0x4800) {  // NBCD <ea>
@@ -1845,6 +1851,7 @@ M68kStepResult M68kCpu::step() noexcept {
                 } else {
                     const bool with_extend = (opcode & 0xFF00) == 0x4000;
                     const std::uint32_t extend = (with_extend && flag(kStatusExtend)) ? 1u : 0u;
+                    const bool zero_so_far = flag(kStatusZero);
                     const auto result = (0u - value - extend) & mask;
                     write_operand(target, size, result);
                     set_sub_flags(0, value, result, size);
@@ -1852,7 +1859,7 @@ M68kStepResult M68kCpu::step() noexcept {
                         // NEGX only ever clears Z; a zero result leaves an
                         // earlier zero standing, which is how multi-word
                         // negation accumulates its result.
-                        set_flag(kStatusZero, flag(kStatusZero) && result == 0);
+                        set_flag(kStatusZero, zero_so_far && result == 0);
                     }
                 }
                 cycles_this_step_ = 4;

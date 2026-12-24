@@ -408,12 +408,15 @@ void Genesis::reset_internal(bool power_on) noexcept {
     vdp_.set_blank_display_edges(quirks.blank_display_edges);
     vdp_.set_ignore_midscreen_blank(quirks.ignore_midscreen_blank);
     vdp_.set_render_at_hblank(cd_mode_ ? disc_renders_at_hblank() : quirks.render_at_hblank);
+    // MERCURY_WRITE_QUEUE=1 (or 0) overrides the table, for an A/B.
+    const char* write_queue = std::getenv("MERCURY_WRITE_QUEUE");
+    vdp_.set_write_queue_waits(write_queue != nullptr ? *write_queue == '1' : quirks.write_queue_waits);
     if (std::getenv("MERCURY_QUIRK_LOG") != nullptr) {
-        std::printf("quirks applied: ea=%d edges=%d midscreen_blank_ignored=%d v_step=%d sram=%d(%06X-%06X) render_at_hblank=%d\n",
+        std::printf("quirks applied: ea=%d edges=%d midscreen_blank_ignored=%d v_step=%d sram=%d(%06X-%06X) render_at_hblank=%d write_queue=%d\n",
                     quirks.charge_ea_time ? 1 : 0, quirks.blank_display_edges ? 1 : 0,
                     quirks.ignore_midscreen_blank ? 1 : 0, quirks.v_counter_steps_at_hblank ? 1 : 0,
                     quirks.force_sram ? 1 : 0, quirks.sram_start, quirks.sram_end,
-                    quirks.render_at_hblank ? 1 : 0);
+                    quirks.render_at_hblank ? 1 : 0, quirks.write_queue_waits ? 1 : 0);
     }
     forced_sram_ = quirks.force_sram;
     forced_sram_start_ = quirks.sram_start;
@@ -1406,7 +1409,19 @@ std::uint16_t Genesis::read16(std::uint32_t address) noexcept {
         // and waits for the bit to read high; reporting "granted" held it on
         // the SEGA screen for ever. Genesis Plus GX: bit clear only when the
         // bus is requested and the Z80 is out of reset.
-        const auto prefetch = cartridge_.read16(m68k_.registers().pc & 0xFFFFFF);
+        //
+        // Taken from wherever the program IS, which is not always the
+        // cartridge. It was, and code in RAM then read an empty cartridge
+        // slot: every undriven bit set. Heart of the Alien (Sega CD) starts
+        // from RAM with Sega's own start-up code, minus the line that clears
+        // D0, so BTST D0 on this register tests a bit picked by the VDP status
+        // read just before - bit 0 as intended, or bit 4 when that read fell
+        // in a horizontal blank. The word there is the BNE that follows,
+        // $66FC, with bit 4 of its high byte clear; all ones never let the
+        // wait end, and the screen stayed black.
+        const std::uint32_t pc = m68k_.registers().pc & 0xFFFFFF;
+        const bool in_memory = pc < 0xA00000 || pc >= kWorkRamBase;
+        const std::uint16_t prefetch = in_memory ? read16(pc & ~1u) : std::uint16_t{0xFFFF};
         const bool granted = z80_bus_requested_ && !z80_reset_asserted_;
         return static_cast<std::uint16_t>((prefetch & 0xFEFF) | (granted ? 0x0000 : 0x0100));
     }
@@ -2148,7 +2163,13 @@ std::uint8_t Genesis::z80_read(std::uint16_t address) noexcept {
     // address bits, so the window can reach anywhere in the map - including the
     // VDP, which is how some drivers stream samples.
     const std::uint32_t target = (z80_bank_ << 15) | (address & 0x7FFF);
-    return read8(target);
+    if (!cd_unit_active()) {
+        return read8(target);
+    }
+    segacd_->set_z80_on_bus(true);
+    const std::uint8_t value = read8(target);
+    segacd_->set_z80_on_bus(false);
+    return value;
 }
 
 void Genesis::z80_write(std::uint16_t address, std::uint8_t value) noexcept {
@@ -2174,7 +2195,9 @@ void Genesis::z80_write(std::uint16_t address, std::uint8_t value) noexcept {
     }
     if (address >= 0x8000) {
         const std::uint32_t target = (z80_bank_ << 15) | (address & 0x7FFF);
+        if (cd_unit_active()) segacd_->set_z80_on_bus(true);
         write8(target, value);
+        if (cd_unit_active()) segacd_->set_z80_on_bus(false);
     }
 }
 
@@ -2232,6 +2255,9 @@ mercury::core::M68kStepResult Genesis::step() noexcept {
         // can differ from the level the CPU accepted, and Fatal Rewind depends
         // on the difference.
         vdp_.acknowledge_interrupt();
+        vdp_.interrupt_entered();
+    } else if (result.opcode == 0x4E73) {
+        vdp_.interrupt_left();
     }
 
     // The Z80 runs from the same master clock divided by fifteen instead of

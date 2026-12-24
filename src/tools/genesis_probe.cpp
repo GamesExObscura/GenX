@@ -754,6 +754,35 @@ int g_dump_cd_peak = 0;
 int g_dump_cd_first_sound = -1;
 std::uint32_t g_dump_cd_wav_bytes = 0;
 
+// MERCURY_SWAP_AT, read: see run_summary. From Git Bash set
+// MSYS2_ENV_CONV_EXCL=MERCURY_SWAP_AT, or it rewrites the paths in it.
+std::vector<std::pair<int, std::string>> disc_swaps() {
+    std::vector<std::pair<int, std::string>> swaps;
+    const char* e = std::getenv("MERCURY_SWAP_AT");
+    if (e == nullptr) return swaps;
+    const std::string text(e);
+    for (std::size_t at = 0; at < text.size();) {
+        const std::size_t bar = std::min(text.find('|', at), text.size());
+        const std::string piece = text.substr(at, bar - at);
+        const std::size_t colon = piece.find(':');
+        if (colon != std::string::npos) {
+            swaps.emplace_back(std::atoi(piece.substr(0, colon).c_str()), piece.substr(colon + 1));
+        }
+        at = bar + 1;
+    }
+    return swaps;
+}
+
+void swap_discs(mercury::genesis::Genesis& machine, const std::vector<std::pair<int, std::string>>& swaps, int frame) {
+    for (const auto& swap : swaps) {
+        if (swap.first == frame && machine.cd_unit_active()) {
+            std::string error;
+            const bool swapped = machine.segacd().swap_disc(std::filesystem::path(swap.second), error);
+            std::printf("swap %d %s %s\n", frame, swapped ? "ok" : "failed", error.c_str());
+        }
+    }
+}
+
 int run_summary(const std::filesystem::path& rom, int frames, const std::filesystem::path& shot,
                 bool auto_input) {
     mercury::genesis::Genesis machine;
@@ -1317,21 +1346,7 @@ int run_summary(const std::filesystem::path& rom, int frames, const std::filesys
     // opens, the disc changes, the tray closes, the game keeps running). For a
     // multi-disc game's change-over, and for a swap that fails - a path that
     // is not there leaves the tray empty. '|' because a path cannot hold one.
-    std::vector<std::pair<int, std::string>> swaps;
-    if (const char* e = std::getenv("MERCURY_SWAP_AT"); e != nullptr && *e != '\0') {
-        const std::string text(e);
-        std::size_t at = 0;
-        while (at < text.size()) {
-            const std::size_t bar = text.find('|', at);
-            const std::string piece = text.substr(at, bar == std::string::npos ? std::string::npos : bar - at);
-            const std::size_t colon = piece.find(':');
-            if (colon != std::string::npos) {
-                swaps.emplace_back(std::atoi(piece.substr(0, colon).c_str()), piece.substr(colon + 1));
-            }
-            if (bar == std::string::npos) break;
-            at = bar + 1;
-        }
-    }
+    const auto swaps = disc_swaps();
     for (int frame = 0; frame < frames; ++frame) {
         m68k_trace_frame = frame;
         if (!script.empty()) {
@@ -1366,13 +1381,7 @@ int run_summary(const std::filesystem::path& rom, int frames, const std::filesys
         if (auto_input && frame == frames / 8 && !no_reset) {
             machine.soft_reset();
         }
-        for (const auto& swap : swaps) {
-            if (swap.first == frame && machine.cd_unit_active()) {
-                std::string swap_error;
-                const bool swapped = machine.segacd().swap_disc(std::filesystem::path(swap.second), swap_error);
-                std::printf("swap %d %s %s\n", frame, swapped ? "ok" : "failed", swap_error.c_str());
-            }
-        }
+        swap_discs(machine, swaps, frame);
         machine.run_frame();
         // MERCURY_EXC_WATCH=<vector> reports the first time that exception is
         // taken: which frame, what the processor was doing, and what is
@@ -3136,7 +3145,7 @@ int run_play_check(const std::filesystem::path& rom, int frames, const std::file
     int black = 0, longest_black = 0, black_from = 0, still = 0, longest_still = 0, still_from = 0;
     std::uint64_t last_picture = 0;
     int pictures = 0;
-    // MERCURY_PLAY_AB=console|vstep: the game against itself with one VDP rule the
+    // MERCURY_PLAY_AB=console|vstep|queue: the game against itself with one VDP rule the
     // other way round. Every two seconds a second machine takes over the state,
     // turns the rule (the console's line timing or v_counter_steps_at_hblank), and
     // both play the next eight frames with the same buttons - the same scene,
@@ -3191,6 +3200,7 @@ int run_play_check(const std::filesystem::path& rom, int frames, const std::file
                 const auto quirks = mercury::genesis::quirks_for(machine.cartridge().header());
                 turned->vdp().set_console_raster(ab_rule != "console");
                 turned->vdp().set_v_counter_steps_at_hblank(quirks.v_counter_steps_at_hblank != (ab_rule == "vstep"));
+                turned->vdp().set_write_queue_waits(quirks.write_queue_waits != (ab_rule == "queue"));
             }
             for (const auto& [letter, button] : kLetters) {
                 turned->port1().set_button(button, std::strchr(held, letter) != nullptr);
@@ -3271,13 +3281,15 @@ int run_play_check(const std::filesystem::path& rom, int frames, const std::file
     if (machine.battery_backed()) {
         for (const auto byte : machine.battery_snapshot()) saved += byte != 0xFF;
     }
-    std::printf("PLAY|black %d@%d|still %d@%d|end black %d still %d|pictures %d|exc %llu|lost %llu@%06X|chip %s|saved %zu|reload %llu|vlate %llu|last %llu/%llu\n",
+    std::printf("PLAY|black %d@%d|still %d@%d|end black %d still %d|pictures %d|exc %llu|lost %llu@%06X|chip %s|saved %zu|reload %llu|vlate %llu|last %llu/%llu|stray %llu@%u:%u\n",
                 longest_black, black_from, longest_still, still_from, black, still, pictures, exceptions,
                 lost, first_lost, machine.unknown_save_chip_used() ? "UNKNOWN" : "-", saved,
                 static_cast<unsigned long long>(machine.vdp().hint_changed_reloads()),
                 static_cast<unsigned long long>(machine.vdp().late_v_reads()),
                 static_cast<unsigned long long>(machine.vdp().early_last_hints()),
-                static_cast<unsigned long long>(machine.vdp().late_last_hints()));
+                static_cast<unsigned long long>(machine.vdp().late_last_hints()),
+                static_cast<unsigned long long>(machine.vdp().stray_writes()),
+                machine.vdp().first_stray_frame(), machine.vdp().first_stray_line());
     if (!out.empty()) {
         write_bmp24(out, strip, kShots * kThumbWide, kThumbHigh, kShots * kThumbWide);
     }
@@ -3847,7 +3859,9 @@ int main(int argc, char** argv) {
         std::printf("m68k trace: frames %ld-%ld\n", dump_trace_from, dump_trace_to);
     }
 
+    const auto swaps = disc_swaps();
     for (int frame = 0; frame < frames; ++frame) {
+        swap_discs(machine, swaps, frame);
         dump_trace_frame = frame;
         // The same periodic taps run_summary uses. Menus that need a button to
         // advance sit forever without it, and an explicit script cannot express
@@ -4055,6 +4069,14 @@ int main(int argc, char** argv) {
             const auto& sdram = machine.thirtytwox().bus().sdram();
             std::ofstream(out / "sdram.bin", std::ios::binary)
                 .write(reinterpret_cast<const char*>(sdram.data()), static_cast<std::streamsize>(sdram.size()));
+        }
+        if (machine.cd_unit_active()) {
+            const auto& prg = machine.segacd().prg_ram();
+            std::ofstream(out / "prg.bin", std::ios::binary)
+                .write(reinterpret_cast<const char*>(prg.data()), static_cast<std::streamsize>(prg.size()));
+            const auto& word = machine.segacd().word_ram();
+            std::ofstream(out / "word.bin", std::ios::binary)
+                .write(reinterpret_cast<const char*>(word.data()), static_cast<std::streamsize>(word.size()));
         }
         const auto& regs = machine.vdp().registers();
         std::ofstream(out / "regs.bin", std::ios::binary)

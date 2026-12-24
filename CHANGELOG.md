@@ -106,6 +106,42 @@
     answered.
   - **Zany Golf**: hung when asking which controller to use. This was a fault
     in the 68000: a borrow was lost when taking a number apart in pieces.
+- **Broken lines, bars and roads in many games.** The video chip can interrupt
+  the game on a chosen line so that it can change colours or scrolling
+  partway down the picture. GenX did this one line late and took the scroll
+  one line early. In most games the two cancelled out; in the rest something
+  was wrong in every version so far:
+  - Stripes in the sky of **OutRun**, and broken roads in **Road Rash II**,
+    **Road Rash 3**, **Skitchin'** and **Outlander**.
+  - Torn or misplaced menus in **NBA Live 95**, **96** and **97** and
+    **FIFA 95**, **96** and **97**, and the pause menu of **FIFA
+    International Soccer**.
+  - Stray lines or bands of wrong colour in **Bonanza Bros.**, **Burning
+    Force**, **Dashin' Desperadoes**, **Deadly Moves**, **Jennifer Capriati
+    Tennis**, **The Lawnmower Man**, **Marvel Land**, **Mighty Morphin Power
+    Rangers**, **NBA Live 98**, **Newman Haas Indy Car**, **Pro
+    Quarterback**, **Samurai Shodown**, **Shadow of the Beast** and **Shadow
+    of the Beast II**.
+  - On the Sega CD: **Road Rash** had no road at all, and the title and menu
+    of **BC Racers**, the colours of **Shadow of the Beast II** and the score
+    of **Stellar-Fire** were wrong.
+- **Dark Wizard** (Sega CD): the title menu could stop answering, on some
+  starts and not on others. The disc's two processors take turns at a shared
+  mailbox, and reads by the sound processor could upset their order, so that
+  one missed the other's answer. Any other disc could have been hit by the
+  same fault.
+- **Fahrenheit** (Sega CD and 32X), and any disc put in at the console's own
+  screen: with the CD tray open, START closed it and the console opened it
+  again instead of starting the disc. Fahrenheit opens the tray to ask for its
+  second disc, so its 32X version could not be reached that way. This broke in
+  1.1.8.
+- **Heart of the Alien** (Sega CD) could stop on a black screen when START was
+  pressed at the console's own title screen. It reads a register of which a
+  console drives only one bit, and the rest is left over from the program
+  itself; GenX took that from an empty cartridge slot instead.
+- **Sol-Deace** had a black band across the Earth in its opening and a gap in
+  its title. It writes to the video chip faster than the chip can store, and
+  a console makes it wait.
 - **32X games without the BIOS files.** Motocross Championship, Tempo and
   Toughman Contest were a black screen, World Series Baseball went black and
   Shadow Squadron froze, unless the three BIOS files were there. GenX starts

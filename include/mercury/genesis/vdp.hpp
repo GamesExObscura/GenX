@@ -94,6 +94,8 @@ public:
     // racing games' roads (OutRun, Road Rash 1-3, Super Hang-On, Chase H.Q. II,
     // Super Monaco GP) all came out a line off under it.
     void set_render_at_hblank(bool on) noexcept { render_at_hblank_ = on; }
+    // See GameQuirks::write_queue_waits.
+    void set_write_queue_waits(bool on) noexcept { write_queue_waits_ = on; }
     // The switch above, after the MERCURY_RENDER_AT_HBLANK test override.
     [[nodiscard]] bool hblank_timing() const noexcept;
 
@@ -340,6 +342,21 @@ public:
     // then runs the whole next frame a line ahead of itself.
     [[nodiscard]] std::uint64_t early_last_hints() const noexcept { return early_last_hints_; }
     [[nodiscard]] std::uint64_t late_last_hints() const noexcept { return late_last_hints_; }
+    // Data-port writes that went astray: an interrupt came between a program
+    // setting the address and writing its data, and its handler left another
+    // address behind. On a console the picture is spoilt the same way, so a
+    // game that does it was timed not to, and it is our timing that is off
+    // (Sol-Deace's title). For diagnosis; nothing in the machine reads them.
+    void interrupt_entered() noexcept {
+        if (interrupt_depth_++ == 0) interrupted_target_ = {address_, command_code_};
+    }
+    void interrupt_left() noexcept {
+        if (interrupt_depth_ == 0 || --interrupt_depth_ != 0) return;
+        if (interrupted_target_ != std::pair<std::uint32_t, std::uint8_t>{address_, command_code_}) address_moved_ = true;
+    }
+    [[nodiscard]] std::uint64_t stray_writes() const noexcept { return stray_writes_; }
+    [[nodiscard]] std::uint32_t first_stray_frame() const noexcept { return first_stray_frame_; }
+    [[nodiscard]] std::uint32_t first_stray_line() const noexcept { return first_stray_line_; }
     // How often the counters were read in the part of a line where a console's
     // V counter has stepped already: the times v_counter_steps_at_hblank would
     // have made a difference.
@@ -487,6 +504,29 @@ private:
         fifo_words_.fill(0);
         fifo_pos_ = 0;
         vsram_hidden_.fill(0);
+        queue_owed_ = 0;
+        queue_paid_ahead_ = 0;
+    }
+
+    // Save-state version 14: what the write queue still owes (see
+    // queue_data_write). Empty in an older state, which no game could tell.
+    template <typename Archive>
+    void visit_write_queue(Archive& ar) {
+        ar(queue_owed_);
+        ar(queue_paid_ahead_);
+        if constexpr (Archive::loading()) {
+            sanitize_write_queue();
+        }
+    }
+    void derive_write_queue() noexcept {
+        queue_owed_ = 0;
+        queue_paid_ahead_ = 0;
+    }
+    void sanitize_write_queue() noexcept {
+        // Four words of two moments each is all the queue can hold.
+        constexpr std::uint32_t kFull = 4 * 2 * kM68kCyclesPerLine;
+        if (queue_owed_ > kFull) queue_owed_ = kFull;
+        if (queue_paid_ahead_ > kFull) queue_paid_ahead_ = kFull;
     }
 
     // Save-state version 10 (Genesis): the address's top two bits as the last
@@ -637,12 +677,23 @@ private:
     std::uint32_t hint_raised_line_ = 0;
     std::uint64_t early_last_hints_ = 0;
     std::uint64_t late_last_hints_ = 0;
+    std::uint32_t interrupt_depth_ = 0;
+    std::pair<std::uint32_t, std::uint8_t> interrupted_target_{};
+    bool address_moved_ = false;
+    std::uint64_t stray_writes_ = 0;
+    std::uint32_t first_stray_frame_ = 0;
+    std::uint32_t first_stray_line_ = 0;
     std::uint64_t total_dma_cycles_ = 0;
     bool console_raster_ = true;
     bool v_counter_steps_at_hblank_ = false;
     bool blank_display_edges_ = false;
     bool ignore_midscreen_blank_ = false;
     bool render_at_hblank_ = false;
+    bool write_queue_waits_ = false;
+    std::uint32_t queue_owed_ = 0;        // moments still owed, in 488ths
+    std::uint32_t queue_paid_ahead_ = 0;  // cycles of a wait already taken off
+    void queue_data_write(std::uint32_t moments) noexcept;
+    [[nodiscard]] std::uint32_t queue_rate() const noexcept;
     // plane_px, wrap_a, wrap_b, top_leftover, bottom_leftover, bottom_window, edges_on
     std::array<std::uint32_t, 7> edge_dbg_{};
     void note_vram_write(std::uint32_t address, std::uint16_t value, bool via_dma) noexcept;

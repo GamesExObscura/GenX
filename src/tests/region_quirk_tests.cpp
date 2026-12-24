@@ -155,6 +155,8 @@ int main() {
         check(q.render_at_hblank, "Addams Family Values: the draw timing is listed");
         const auto other = mercury::genesis::quirks_for(header("GM T-00000-00", 0x0000));
         check(!other.render_at_hblank, "...and no other cartridge gets it");
+        const auto sol = mercury::genesis::quirks_for(header("GM T-49206", 0x0000));
+        check(sol.write_queue_waits && !other.write_queue_waits, "Sol-Deace, and only it, waits for the video chip");
     }
     {
         Genesis machine;
@@ -169,6 +171,26 @@ int main() {
         const bool loaded = machine.load_rom(path).loaded;
         check(loaded && !machine.vdp().hblank_timing(),
               "load_rom: an unlisted cartridge keeps the default timing");
+        std::filesystem::remove(path);
+    }
+
+    // The Z80 bus register answers with one bit, $0100. The other fifteen are
+    // what was on the bus last: the word after the instruction, from wherever
+    // the program is. Heart of the Alien (Sega CD) asks from work RAM and tests
+    // one of the fifteen.
+    {
+        Genesis machine;
+        const auto path = write_rom("genx_busreq.md", "GM T-00000-00", "E");
+        check(machine.load_rom(path).loaded, "load_rom: for the bus register");
+        machine.write16(0xFF1136, 0x66FC);
+        machine.m68k().mutable_registers().pc = 0xFF1136;
+        check(machine.read16(0xA11100) == 0x67FC, "bus register: not asked for, the rest from work RAM");
+        check(machine.read8(0xA11100) == 0x67, "...and its high byte alone");
+        machine.write16(0xA11200, 0x0100);  // the Z80 out of reset
+        machine.write16(0xA11100, 0x0100);
+        check(machine.read16(0xA11100) == 0x66FC, "bus register: granted, the rest from work RAM");
+        machine.m68k().mutable_registers().pc = 0x000200;
+        check(machine.read16(0xA11100) == 0x60FE, "bus register: granted, the rest from the cartridge");
         std::filesystem::remove(path);
     }
 

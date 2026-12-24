@@ -38,7 +38,7 @@ struct QuirkEntry {
 // El. Viento looked like it needed charge_ea_time - it sat on a flat 2-colour
 // screen without it - but it was only waiting for a button press, and once the
 // test harness pressed one it reached 63.9% coverage either way.
-constexpr std::array<QuirkEntry, 21> kTable{{
+constexpr std::array<QuirkEntry, 22> kTable{{
     // NBA Live 98 (USA), serial "GM T-172186-00". Its header declares no
     // battery RAM - the SRAM tag is two spaces - but the game saves rosters and
     // settings. Without a window mapped it reads its save area as open bus and
@@ -209,6 +209,12 @@ constexpr std::array<QuirkEntry, 21> kTable{{
     // a fifth text row without its bottom line. The US dump carries the same
     // serial and engine.
     {"GMT16404600", GameQuirks{.render_at_hblank = true}},
+    // Sol-Deace (USA), serial "GM T-49206". Its opening copies 6144 words of
+    // picture with the screen on, then sets an address for every row, and
+    // counts on the chip making it wait (see Vdp::queue_data_write). Without
+    // the wait the line interrupt landed between an address and its data: a
+    // black band across the Earth, and a gap in the title.
+    {"GMT49206", GameQuirks{.write_queue_waits = true}},
 }};
 
 // EUROPEAN CARTRIDGES THAT REFUSE A 60Hz CONSOLE (issue #12). Each header lists

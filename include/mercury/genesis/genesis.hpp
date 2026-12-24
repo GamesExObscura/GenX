@@ -354,7 +354,9 @@ private:
     //
     // Version 13 appends the echo chip's four latches (issue #68). Older
     // states load with them clear; no game with the chip ran in them.
-    static constexpr std::uint32_t kStateVersion = 13;
+    //
+    // Version 14 appends the video chip's write queue (Sol-Deace).
+    static constexpr std::uint32_t kStateVersion = 14;
     static constexpr std::uint32_t kOldestCdVersion = 11;
     static constexpr std::uint8_t kMediaCd = 0x01;
     static constexpr std::uint8_t kMedia32x = 0x02;
@@ -461,6 +463,11 @@ private:
             ar(echo_latches_);
         } else if constexpr (Archive::loading()) {
             echo_latches_ = {};
+        }
+        if (version >= 14) {
+            vdp_.visit_write_queue(ar);
+        } else if constexpr (Archive::loading()) {
+            vdp_.derive_write_queue();
         }
         if ((media & kMediaCatalyst) != 0) {
             port1_.catalyst().visit_state(ar);

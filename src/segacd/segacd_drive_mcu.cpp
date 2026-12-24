@@ -87,6 +87,7 @@ constexpr int kShortestSeek = 12;        // ticks - see the header (Radical Rex)
 constexpr double kSeekAcrossDisc = 110;  // further ticks for a seek from edge to edge
 constexpr int kScanStep = 10;            // blocks per tick fast-forwarding or rewinding
 constexpr int kSwapTrayTicks = 75;       // a disc swap holds the tray open this long
+constexpr int kSpinUpTicks = 12;         // stopped, between the tray closing on command and the lead-in
 
 // The report types (status nibble 1, and nibble 3 of a report request).
 enum Report : std::uint8_t {
@@ -220,6 +221,12 @@ bool SegaCd::drive_deliver() noexcept {
 void SegaCd::drive_tick() noexcept {
     bool sounding = false;
     switch (drive_.state) {
+        case kStop:
+            // Only a tray just closed on command goes on by itself.
+            if (drive_.busy_ticks > 0 && --drive_.busy_ticks == 0) {
+                drive_.state = kReadingToc;
+            }
+            break;
         case kTrayOpen:
             // Only a swap closes the tray on its own (see swap_disc).
             if (drive_.busy_ticks > 0 && --drive_.busy_ticks == 0) {
@@ -450,7 +457,18 @@ void SegaCd::drive_command() noexcept {
             drive_.state = kTracking;
             break;
         case 0xC:  // close the tray
-            if (drive_.state == kTrayOpen) drive_power();
+            // The BIOS waits up to ten seconds for the drive to say "stopped"
+            // before it goes on to the table of contents (its own table of
+            // what each command is answered with: 0 for this one). Told
+            // "reading" at once, as at power-on, it gave the disc up and
+            // opened the tray again - Fahrenheit's "insert disc 2".
+            if (drive_.state == kTrayOpen) {
+                drive_power();
+                if (drive_.state == kReadingToc) {
+                    drive_.state = kStop;
+                    drive_.busy_ticks = kSpinUpTicks;
+                }
+            }
             break;
         case 0xD:  // open the tray
             drive_.state = kTrayOpen;

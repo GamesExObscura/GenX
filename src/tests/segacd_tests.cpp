@@ -273,6 +273,17 @@ void test_level2_from_the_main_cpu() {
     check_eq(cd.main_read16(0xA12022), 1, "the handler ran once");
     check_eq(cd.main_read16(0xA12000) & 0x0100, 0, "IFL2 cleared on acknowledge");
     check_eq(cd.sub_interrupts()[2], 1, "one level 2 taken");
+
+    // A register write waits for the end of its instruction. The Z80 reading
+    // through its window meanwhile leaves it waiting (Dark Wizard's sound
+    // driver); the main CPU reading lands it.
+    cd.main_write8(0xA12000, 0x01);
+    cd.set_z80_on_bus(true);
+    (void)cd.main_read8(0x007FF2);
+    cd.set_z80_on_bus(false);
+    check_eq(static_cast<int>(cd.main_writes_waiting()), 1, "a Z80 read leaves the main CPU's write waiting");
+    (void)cd.main_read8(0x007FF2);
+    check_eq(static_cast<int>(cd.main_writes_waiting()), 0, "the main CPU's own read lands it");
 }
 
 void test_timer_interrupt() {
@@ -553,6 +564,41 @@ void test_disc_swap_keeps_the_machine_running() {
     check(!cd.disc().loaded(), "and the tray is reported empty");
 }
 
+// The BIOS closes the tray with a command and waits for the drive to say
+// "stopped" before it reads the table of contents. A drive that went straight
+// to "reading" had the disc thrown out again: Fahrenheit's "insert disc 2".
+void test_closing_the_tray_reports_stopped_first() {
+    std::printf("closing the tray on command: stopped, then reading the table of contents\n");
+    const auto dir = scratch_dir("genx_tray");
+    write_data_track(dir / "disc.iso", 400, 2048);
+    SegaCd cd;
+    std::string error;
+    check(cd.insert_disc(dir / "disc.iso", error), "the disc goes in (" + error + ")");
+    // Each drive interrupt sends whatever command the main CPU has left at
+    // $FF8010 and shows the main CPU the status.
+    Program handler;
+    handler.copy_w(0xFF8038, 0xFF8028)
+        .copy_w(0xFF8010, 0xFF8042)
+        .move_w(0x0000, 0xFF804A)
+        .rte();
+    Program body;
+    body.move_w(0x0004, 0xFF8036).move_b(0x10, 0xFF8033).enable_interrupts().spin();
+    boot_sub(cd, body, {{4, handler}});
+    const auto status = [&] { return static_cast<std::uint32_t>(cd.main_read16(0xA12028) >> 8); };
+    cd.main_write16(0xA12010, 0x0D00);  // open the tray
+    run_for(cd, 0.1);
+    check_eq(status(), SegaCd::kTrayOpen, "the tray is open");
+    cd.main_write16(0xA12010, 0x0C00);  // close it
+    run_for(cd, 0.04);
+    cd.main_write16(0xA12010, 0x0000);  // and only ask from here on
+    run_for(cd, 0.04);
+    check_eq(status(), SegaCd::kStop, "closed: the drive says stopped");
+    run_for(cd, 0.15);
+    check_eq(status(), SegaCd::kReadingToc, "then it reads the table of contents");
+    run_for(cd, 1.0);
+    check_eq(status(), SegaCd::kPause, "and waits at the first track");
+}
+
 void test_not_a_sega_cd() {
     std::printf("an image without SEGADISCSYSTEM is refused\n");
     const auto dir = scratch_dir("genx_notcd");
@@ -757,6 +803,7 @@ int main() {
     test_pcm_plays_a_sample();
     test_graphics_asic_copies_a_stamp();
     test_disc_swap_keeps_the_machine_running();
+    test_closing_the_tray_reports_stopped_first();
     test_cue_one_file_per_track();
     test_cue_single_file();
     test_bare_iso();

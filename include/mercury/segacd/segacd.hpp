@@ -102,6 +102,11 @@ class SegaCd {
     [[nodiscard]] std::uint8_t main_read8(std::uint32_t address) noexcept;
     void main_write16(std::uint32_t address, std::uint16_t value) noexcept;
     void main_write8(std::uint32_t address, std::uint8_t value) noexcept;
+    // The Z80 reaches the same bus through its window. What it does there must
+    // not bring forward a register write the main CPU has waiting: see
+    // main_write16 in segacd.cpp.
+    void set_z80_on_bus(bool on) noexcept { z80_on_bus_ = on; }
+    [[nodiscard]] std::size_t main_writes_waiting() const noexcept { return deferred_.size(); }
 
     // --- time ------------------------------------------------------------------
     // Run the CD side for the time the main CPU just spent. The sub CPU and
@@ -329,7 +334,9 @@ class SegaCd {
         bool word;
     };
     std::vector<DeferredWrite> deferred_;
+    bool z80_on_bus_ = false;  // only ever true inside one Z80 access
     void flush_main_writes() noexcept;
+    void note_flags(char side) noexcept;  // MERCURY_SCD_FLAG_LOG
     // The main CPU interrupting the sub CPU (level 2).
     void request_level2() noexcept;
 

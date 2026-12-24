@@ -93,6 +93,10 @@ struct GameQuirks {
     // line's full-screen vertical scroll there: see Vdp::set_render_at_hblank.
     // A cartridge's switch; a disc's comes from Genesis::disc_renders_at_hblank.
     bool render_at_hblank = false;
+
+    // Make the 68000 wait when it writes to the video chip faster than the
+    // chip can store: see Vdp::queue_data_write.
+    bool write_queue_waits = false;
 };
 
 // Matched on the header serial (e.g. "GM T-32063 -00"), falling back to the

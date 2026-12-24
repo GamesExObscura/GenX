@@ -372,6 +372,9 @@ std::uint32_t Vdp::upper_address_bits() const noexcept {
 void Vdp::write_control(std::uint16_t value) noexcept {
     finish_fill_before_access();
 
+    if (interrupt_depth_ == 0) {
+        address_moved_ = false;  // the program sets its own again
+    }
     if (!first_word_written_ && (value & 0xE000) == 0x8000) {
         // Register write. Note this is only recognised when no command is half
         // way through: the second word of a command can legitimately look like
@@ -699,6 +702,32 @@ void Vdp::finish_fill_before_access() noexcept {
     }
 }
 
+// THE WRITE QUEUE HOLDS FOUR WORDS, and the 68000 waits when it is full. The
+// chip empties it in the moments it is not fetching the picture: 16 a line in
+// 32-cell mode and 18 in 40-cell while the screen is drawn, 167 and 205 while
+// it is not. A word for VRAM takes two of them, one for CRAM or VSRAM a single
+// one. So a loop copying to VRAM with the screen on gets 8 or 9 words into a
+// line however fast it runs. The queue is kept as the moments still owed, in
+// 488ths of one, so that a cycle takes off exactly as many as a line has.
+void Vdp::queue_data_write(std::uint32_t moments) noexcept {
+    const std::uint32_t word = moments * kM68kCyclesPerLine;
+    if (queue_owed_ > 3 * word) {
+        const std::uint32_t rate = queue_rate();
+        const std::uint32_t wait = (queue_owed_ - 3 * word + rate - 1) / rate;
+        pending_dma_cycles_ += wait;
+        queue_paid_ahead_ += wait;
+        queue_owed_ -= std::min(queue_owed_, wait * rate);
+    }
+    queue_owed_ += word;
+}
+
+std::uint32_t Vdp::queue_rate() const noexcept {
+    if (!display_enabled() || vblank_flag_) {
+        return wide_mode() ? 205u : 167u;
+    }
+    return wide_mode() ? 18u : 16u;
+}
+
 std::uint16_t Vdp::read_data() noexcept {
     finish_fill_before_access();
     // Touching the data port abandons a half-written command, exactly as
@@ -727,10 +756,19 @@ void Vdp::write_data(std::uint16_t value) noexcept {
     finish_fill_before_access();
     first_word_written_ = false;
     ++data_write_count_;
+    if (address_moved_ && interrupt_depth_ == 0) {
+        if (stray_writes_++ == 0) {
+            first_stray_frame_ = frames_elapsed_;
+            first_stray_line_ = scanline_;
+        }
+    }
     // The last four words written: the VDP's write FIFO, which a CRAM or
     // VSRAM fill takes its value from (see dma_fill).
     fifo_words_[fifo_pos_] = value;
     fifo_pos_ = static_cast<std::uint8_t>((fifo_pos_ + 1) & 3);
+    if (write_queue_waits_) {
+        queue_data_write((command_code_ & 0x0F) == 0x01 ? 2u : 1u);
+    }
     if (dma_fill_pending_) {
         dma_fill_pending_ = false;
         dma_fill(value);
@@ -1260,6 +1298,14 @@ bool Vdp::advance_cycles(std::uint32_t m68k_cycles) noexcept {
         } else {
             fill_busy_cycles_ -= m68k_cycles;
         }
+    }
+    if (queue_owed_ != 0) {  // see queue_data_write
+        const std::uint32_t ahead = std::min(queue_paid_ahead_, m68k_cycles);
+        queue_paid_ahead_ -= ahead;
+        queue_owed_ -= static_cast<std::uint32_t>(
+            std::min<std::uint64_t>(queue_owed_, std::uint64_t{m68k_cycles - ahead} * queue_rate()));
+    } else {
+        queue_paid_ahead_ = 0;
     }
     if (vint_assert_delay_ > 0) {
         vint_assert_delay_ -= static_cast<std::int32_t>(m68k_cycles);

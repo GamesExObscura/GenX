@@ -343,7 +343,7 @@ std::uint16_t SegaCd::main_read16(std::uint32_t address) noexcept {
     // A processor always sees its own writes in program order, so anything
     // it queued lands before it reads. (Between instructions the queue is
     // already empty; this only matters inside one, and to a test harness.)
-    if (!deferred_.empty()) flush_main_writes();
+    if (!deferred_.empty() && !z80_on_bus_) flush_main_writes();
     if (main_decodes_registers(address)) {
         // Registers are read as words, not as two bytes: reading the CDC
         // data register moves the transfer on, and must only happen once.
@@ -353,7 +353,7 @@ std::uint16_t SegaCd::main_read16(std::uint32_t address) noexcept {
 }
 
 std::uint8_t SegaCd::main_read8(std::uint32_t address) noexcept {
-    if (!deferred_.empty()) flush_main_writes();  // see main_read16
+    if (!deferred_.empty() && !z80_on_bus_) flush_main_writes();  // see main_read16
     if (main_decodes_registers(address)) {
         return main_register_read8(address);
     }
@@ -408,12 +408,38 @@ std::uint8_t SegaCd::main_read8(std::uint32_t address) noexcept {
 // the instruction's time (flushed at the end of advance). Reads are
 // unchanged. MERCURY_SCD_IMMEDIATE_WRITES=1 puts them back to immediate, for
 // bisecting.
+//
+// A read by the main CPU itself lands them at once, because a processor sees
+// its own writes. A read by the Z80 must not, and did: the Z80 runs between the
+// main CPU's instruction and the sub CPU's share of it, so a sound driver that
+// kept reading through its window brought most writes forward and left the
+// others where they belong. Dark Wizard's two programs take a lock in turns
+// every frame, main CPU first by some thirty cycles; with its driver streaming
+// from the BIOS that lead came and went, both got in at once, a reply was
+// overwritten unread and the title menu never answered again.
 namespace {
 const bool kImmediateMainWrites = [] {
     const char* e = std::getenv("MERCURY_SCD_IMMEDIATE_WRITES");
     return e != nullptr && *e != '0';
 }();
 }  // namespace
+
+// MERCURY_SCD_FLAG_LOG=1: every write of the two flag bytes the processors
+// signal each other with ($A1200E for the main CPU, $FF800F for the sub), and
+// every level 2 interrupt the main CPU asks for ("2"), in sub clocks, with what
+// both hold afterwards. A hand-over that hangs shows here
+// as the change one side never saw.
+void SegaCd::note_flags(char side) noexcept {
+    static const bool on = [] {
+        const char* e = std::getenv("MERCURY_SCD_FLAG_LOG");
+        return e != nullptr && *e != '0';
+    }();
+    if (!on) return;
+    std::fprintf(stderr, "[flag] f%d +%llu %c main=%02X sub=%02X subpc=%06X\n",
+                 static_cast<int>(now_ / (kSubClockHz / 60)),
+                 static_cast<unsigned long long>(now_ % (kSubClockHz / 60)), side, hi(0x07), lo(0x07),
+                 sub_.registers().pc & 0xFFFFFF);
+}
 
 void SegaCd::flush_main_writes() noexcept {
     // Indexed, not iterated: a write can itself queue nothing, but keep the
@@ -451,7 +477,7 @@ void SegaCd::main_write8(std::uint32_t address, std::uint8_t value) noexcept {
         }
         return;
     }
-    if (!deferred_.empty()) flush_main_writes();  // a bank select must land first
+    if (!deferred_.empty() && !z80_on_bus_) flush_main_writes();  // a bank select must land first
     const std::uint32_t a = address & 0x3FFFFF;
     if (a < 0x200000) {
         if ((a & 0x20000) == 0 || (lo(0x00) & 0x02) == 0) {
@@ -554,6 +580,7 @@ void SegaCd::main_register_write16(std::uint32_t address, std::uint16_t value) n
             // cites Mortal Kombat. This took the high byte, which a game
             // writing its flags as a word would find quietly zeroed.
             set_hi(0x07, static_cast<std::uint8_t>(value));
+            note_flags('M');
             return;
         default:
             break;
@@ -592,6 +619,7 @@ void SegaCd::main_register_write8(std::uint32_t address, std::uint8_t value) noe
             // The byte lane is ignored: either address writes the main
             // flags. Space Ace and Dragon's Lair write the odd one.
             set_hi(0x07, value);
+            note_flags('M');
             return;
         default:
             break;
@@ -621,6 +649,7 @@ void SegaCd::request_level2() noexcept {
     set_hi(0x00, static_cast<std::uint8_t>(hi(0x00) | 0x01));  // IFL2
     pending_ |= 1u << 2;
     update_sub_interrupt();
+    note_flags('2');
 }
 
 // MERCURY_SCD_MODE_LOG=N: the first N writes to the memory mode register
@@ -1021,6 +1050,7 @@ void SegaCd::sub_register_write16(std::uint32_t address, std::uint16_t value) no
         }
         case 0x0E:
             set_lo(0x07, static_cast<std::uint8_t>(value));  // sub flags only
+            note_flags('S');
             return;
         case 0x30:
             sub_register_write8(0x31, static_cast<std::uint8_t>(value));
@@ -1136,6 +1166,7 @@ void SegaCd::sub_register_write8(std::uint32_t address, std::uint8_t value) noex
         case 0x0E:
         case 0x0F:
             set_lo(0x07, value);
+            note_flags('S');
             return;
         case 0x30:
         case 0x31:
@@ -1267,7 +1298,14 @@ void SegaCd::advance(std::uint32_t main_cycles, std::uint32_t main_clock_hz) noe
                     return range;
                 }();
                 const int frame = static_cast<int>(now_ / (kSubClockHz / 60));
-                if (frame >= window.first && frame <= window.second) {
+                // MERCURY_SCD_TRACE_CYCLES=1 adds when it began, in sub clocks,
+                // and what it cost; "I" marks one an interrupt was taken before.
+                static const bool with_cycles = std::getenv("MERCURY_SCD_TRACE_CYCLES") != nullptr;
+                if (frame >= window.first && frame <= window.second && with_cycles) {
+                    std::fprintf(window_trace, "%06X f%d +%llu %u%s\n", result.pc_before & 0xFFFFFF, frame,
+                                 static_cast<unsigned long long>(now_ % (kSubClockHz / 60)), spent,
+                                 result.interrupt_serviced > 0 ? " I" : "");
+                } else if (frame >= window.first && frame <= window.second) {
                     std::fprintf(window_trace, "%06X f%d\n", result.pc_before & 0xFFFFFF, frame);
                 }
             }

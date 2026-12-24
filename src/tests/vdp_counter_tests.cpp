@@ -422,6 +422,39 @@ int main() {
         }
     }
 
+    // THE WRITE QUEUE: a loop that stores a word every 10 cycles, for 100 lines.
+    // The chip takes a VRAM word in two of a line's moments and a colour in one:
+    // 18 moments a line with the screen on in 40-cell mode, 205 with it off.
+    // Sol-Deace fills VRAM with the screen on and counts on being held to it.
+    {
+        using mercury::genesis::Vdp;
+        const auto words_a_line = [](bool waits, bool screen_on, bool colours) {
+            Vdp vdp;
+            vdp.reset();
+            vdp.set_write_queue_waits(waits);
+            vdp.write_control(screen_on ? 0x8144 : 0x8104);
+            vdp.write_control(0x8C81);
+            vdp.write_control(0x8F00);  // the same place over and over
+            vdp.write_control(colours ? 0xC000 : 0x4000);
+            vdp.write_control(0x0000);
+            vdp.advance_cycles(10 * Vdp::kM68kCyclesPerLine);
+            unsigned words = 0;
+            std::uint32_t cycles = 0;
+            while (cycles < 100 * Vdp::kM68kCyclesPerLine) {
+                vdp.write_data(0x0000);
+                ++words;
+                const std::uint32_t spent = 10 + vdp.take_pending_dma_cycles();
+                vdp.advance_cycles(spent);
+                cycles += spent;
+            }
+            return words / 100;
+        };
+        check_value(words_a_line(true, true, false), 9, "write queue: VRAM words a line, screen on");
+        check_value(words_a_line(true, true, true), 18, "write queue: colours a line, screen on");
+        check_value(words_a_line(true, false, false), 48, "write queue: screen off, the loop never waits");
+        check_value(words_a_line(false, true, false), 48, "write queue off: the loop never waits");
+    }
+
     std::printf("\n%s\n", failures == 0 ? "all V counter checks passed" : "FAILURES");
     return failures == 0 ? 0 : 1;
 }

@@ -298,6 +298,25 @@ void Vdp::composite_line(const Pixel* layer, std::uint8_t* rgb, const std::uint8
     }
 }
 
+void Vdp::fit_to_narrow_screen(const Pixel* layer, Pixel* out) noexcept {
+    const auto blend = [](std::uint8_t most, std::uint8_t least, int share) {
+        return static_cast<std::uint8_t>((most * share + least * (5 - share)) / 5);
+    };
+    for (int x = 0; x < 256; ++x) {
+        const Pixel* pair = layer + x / 4 * 5 + x % 4;
+        const int left = 4 - x % 4;  // fifths of this dot that lie on pair[0]
+        const Pixel& most = left >= 3 ? pair[0] : pair[1];
+        const Pixel& least = left >= 3 ? pair[1] : pair[0];
+        out[x] = most;
+        if (most.opaque && least.opaque && most.in_front == least.in_front) {
+            const int share = left >= 3 ? left : 5 - left;
+            out[x].r = blend(most.r, least.r, share);
+            out[x].g = blend(most.g, least.g, share);
+            out[x].b = blend(most.b, least.b, share);
+        }
+    }
+}
+
 std::string Vdp::describe() const {
     static const char* kModeNames[] = {"blank", "packed pixel", "direct colour", "run length"};
     std::ostringstream out;

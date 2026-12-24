@@ -599,6 +599,50 @@ void test_the_rom_windows_appear_only_when_enabled() {
              "while the fixed window ignores the bank");
 }
 
+// THE NARROW SCREEN. NFL Quarterback Club draws its menus with the Mega Drive
+// 256 dots wide and the 32X's logo on top. The lines of a frame are always 320
+// apart in memory; stepping 256 put each one 64 dots further along than the
+// one above, and the logo came out in shreds.
+void test_a_narrow_mega_drive_screen_carries_the_32x_picture() {
+    std::printf("the 32X's 320 dots lie across a 256-dot Mega Drive screen\n");
+    mercury::genesis::Genesis machine;
+    // The 68000 goes round in work RAM while the picture is looked at.
+    machine.write16(0xFF0000, 0x60FE);
+    machine.m68k().mutable_registers().pc = 0x00FF0000;
+    machine.write16(0xC00004, 0x8144);  // picture on
+    machine.write16(0xC00004, 0x8C00);  // 256 dots
+    machine.write16(0xA15100, mercury::thirtytwox::Adapter::kAden |
+                                  mercury::thirtytwox::Adapter::kNotRes);
+
+    // A stripe over dots 240 to 279 of the 320, on every line: three quarters
+    // of the way across, so at 192 to 223 of the 256.
+    machine.write16(0xA15202, 0x801F);  // red, in front
+    auto& bus = machine.thirtytwox().bus();
+    for (int bank = 0; bank < 2; ++bank) {
+        bus.set_displayed_bank(bank ^ 1);
+        for (std::uint32_t y = 0; y < 224; ++y) {
+            machine.write16(0x840000 + y * 2, static_cast<std::uint16_t>(0x100 + y * 160));
+            for (std::uint32_t x = 240; x < 280; x += 2) {
+                machine.write16(0x840200 + y * 320 + x, 0x0101);
+            }
+        }
+    }
+    machine.write16(0xA15180, 0x0001);  // a byte a dot
+    machine.run_frame();
+    machine.run_frame();
+
+    check_eq(machine.vdp().screen_width(), 256, "the screen is 256 dots wide");
+    const auto& rgb = machine.vdp().frame_pixels();
+    int wrong = 0;
+    for (std::size_t y = 0; y < 224; ++y) {
+        for (std::size_t x = 0; x < 256; ++x) {
+            const auto* dot = rgb.data() + (y * mercury::genesis::Vdp::kMaxWidth + x) * 3;
+            wrong += (dot[0] == 255) != (x >= 192 && x < 224) ? 1 : 0;
+        }
+    }
+    check_eq(static_cast<std::uint32_t>(wrong), 0, "the stripe is straight and in its place");
+}
+
 void test_a_reset_puts_the_adapter_back() {
     std::printf("a reset returns the adapter to inert\n");
     mercury::genesis::Genesis machine;
@@ -1053,6 +1097,7 @@ int main() {
     test_both_processors_share_one_memory();
     test_the_68000_reaches_the_adapter_registers();
     test_the_rom_windows_appear_only_when_enabled();
+    test_a_narrow_mega_drive_screen_carries_the_32x_picture();
     test_a_reset_puts_the_adapter_back();
     test_the_cache_purge_area_is_not_memory();
     test_a_word_read_of_the_fifo_takes_one_word();

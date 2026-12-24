@@ -2500,26 +2500,26 @@ void Genesis::composite_thirtytwox() noexcept {
     const auto& backdrop = vdp_.frame_backdrop();
     const auto width = static_cast<int>(vdp_.screen_width());
     const auto height = static_cast<int>(vdp_.screen_height());
-    if (rgb.size() < static_cast<std::size_t>(width) * height * 3) {
+    // The lines of a frame lie 320 dots apart however many of them are shown.
+    constexpr auto kStride = static_cast<std::size_t>(mercury::genesis::Vdp::kMaxWidth);
+    if (rgb.size() < kStride * static_cast<std::size_t>(height) * 3) {
         return;
     }
-    // The 32X layer is always 320 pixels across. A Mega Drive in 32-cell mode
-    // is 256, and the two are combined one pixel to one pixel here, so the
-    // right quarter of the 32X picture is lost in that mode. Real hardware
-    // does not narrow the 32X layer either, and no 32X game runs its Mega
-    // Drive side in 32-cell mode, so this only matters if one ever does.
-    const int overlap = width < mercury::thirtytwox::Vdp::kWidth
-                            ? width
-                            : mercury::thirtytwox::Vdp::kWidth;
+    // The 32X's picture is always 320 dots across. NFL Quarterback Club draws
+    // its menus with the Mega Drive at 256 and the 32X's logo on top.
+    const bool narrow = width < mercury::thirtytwox::Vdp::kWidth;
     std::array<mercury::thirtytwox::Vdp::Pixel, mercury::thirtytwox::Vdp::kWidth> line{};
-    const bool have_backdrop =
-        backdrop.size() >= static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    std::array<mercury::thirtytwox::Vdp::Pixel, 256> fitted{};
+    const bool have_backdrop = backdrop.size() >= kStride * static_cast<std::size_t>(height);
     for (int y = 0; y < height; ++y) {
+        const auto row = static_cast<std::size_t>(y) * kStride;
         thirtytwox_->vdp().render_line(y, line.data());
+        if (narrow) {
+            mercury::thirtytwox::Vdp::fit_to_narrow_screen(line.data(), fitted.data());
+        }
         mercury::thirtytwox::Vdp::composite_line(
-            line.data(), rgb.data() + static_cast<std::size_t>(y) * width * 3,
-            have_backdrop ? backdrop.data() + static_cast<std::size_t>(y) * width : nullptr,
-            overlap);
+            narrow ? fitted.data() : line.data(), rgb.data() + row * 3,
+            have_backdrop ? backdrop.data() + row : nullptr, width);
     }
 }
 

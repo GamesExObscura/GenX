@@ -200,6 +200,13 @@ class Vdp {
     static void composite_line(const Pixel* layer, std::uint8_t* rgb,
                                const std::uint8_t* backdrop, int width) noexcept;
 
+    // The 32X's 320 dots and the Mega Drive's 256 take the same time to draw,
+    // so on a narrow screen both cover the same width: five 32X dots to four.
+    // Each of the 256 takes the 32X dot it overlaps most, blended with the
+    // other one where both lie at the same depth, so that no column of the
+    // 32X's picture disappears.
+    static void fit_to_narrow_screen(const Pixel* layer, Pixel* out) noexcept;
+
     [[nodiscard]] std::string describe() const;
 
     template <typename Archive>

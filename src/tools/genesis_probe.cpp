@@ -1049,7 +1049,28 @@ int run_summary(const std::filesystem::path& rom, int frames, const std::filesys
         return e == nullptr ? 0ull : std::strtoull(e, nullptr, 10);
     }();
     std::array<std::uint64_t, 2> irq_logged{};
-    std::vector<std::string> trace_ring;
+    // Raw, and only turned into text when it is written out: formatting every
+    // instruction of a long run took minutes for a ring that is read once.
+    struct RingEntry {
+        int which = 0;
+        mercury::core::Sh2StepResult step{};
+        mercury::core::Sh2Registers regs{};
+    };
+    std::vector<RingEntry> trace_ring;
+    const auto sh2_trace_line = [](int which, const mercury::core::Sh2StepResult& step,
+                                   const mercury::core::Sh2Registers& regs, char* line,
+                                   std::size_t size) {
+        std::snprintf(line, size,
+                      "%c %08X %04X sr=%08X pr=%08X gbr=%08X "
+                      "r0=%08X r1=%08X r2=%08X r3=%08X r4=%08X r5=%08X "
+                      "r6=%08X r7=%08X r8=%08X r9=%08X r10=%08X r11=%08X "
+                      "r12=%08X r13=%08X r14=%08X r15=%08X mach=%08X macl=%08X%s\n",
+                      which == 0 ? 'M' : 'S', step.pc_before, step.opcode, regs.sr, regs.pr,
+                      regs.gbr, regs.r[0], regs.r[1], regs.r[2], regs.r[3], regs.r[4], regs.r[5],
+                      regs.r[6], regs.r[7], regs.r[8], regs.r[9], regs.r[10], regs.r[11],
+                      regs.r[12], regs.r[13], regs.r[14], regs.r[15], regs.mach, regs.macl,
+                      step.in_delay_slot ? " ds" : "");
+    };
     std::size_t ring_at = 0;
     if (trace_until != 0 && sh2_trace_file != nullptr) {
         // Bounded: the ring is the line limit, and a line is about 250 bytes.
@@ -1137,17 +1158,6 @@ int run_summary(const std::filesystem::path& rom, int frames, const std::filesys
                 // is otherwise invisible - After Burner's corrupt palette mask
                 // arrived through r6.
                 char line[512];
-                std::snprintf(line, sizeof(line),
-                              "%c %08X %04X sr=%08X pr=%08X gbr=%08X "
-                              "r0=%08X r1=%08X r2=%08X r3=%08X r4=%08X r5=%08X "
-                              "r6=%08X r7=%08X r8=%08X r9=%08X r10=%08X r11=%08X "
-                              "r12=%08X r13=%08X r14=%08X r15=%08X mach=%08X macl=%08X%s\n",
-                              which == 0 ? 'M' : 'S', step.pc_before, step.opcode, regs.sr,
-                              regs.pr, regs.gbr, regs.r[0], regs.r[1], regs.r[2], regs.r[3],
-                              regs.r[4], regs.r[5], regs.r[6], regs.r[7], regs.r[8], regs.r[9],
-                              regs.r[10], regs.r[11], regs.r[12], regs.r[13], regs.r[14],
-                              regs.r[15], regs.mach, regs.macl,
-                              step.in_delay_slot ? " ds" : "");
                 // A CRASH IS READ BACKWARDS. MERCURY_SH2_TRACE_UNTIL keeps the
                 // last MERCURY_SH2_TRACE_LIMIT lines in a ring and writes them
                 // out the moment a processor reaches that address, which is the
@@ -1155,15 +1165,16 @@ int run_summary(const std::filesystem::path& rom, int frames, const std::filesys
                 // trace of the approach is hundreds of millions of lines and
                 // the place to start it is exactly what is not known yet.
                 if (!trace_ring.empty()) {
-                    trace_ring[ring_at % trace_ring.size()] = line;
+                    trace_ring[ring_at % trace_ring.size()] = RingEntry{which, step, regs};
                     ++ring_at;
                     if (step.pc_before != trace_until) return;
                     const std::size_t held = ring_at < trace_ring.size() ? ring_at
                                                                          : trace_ring.size();
                     const std::size_t start = ring_at - held;
                     for (std::size_t i = 0; i < held; ++i) {
-                        std::fputs(trace_ring[(start + i) % trace_ring.size()].c_str(),
-                                   sh2_trace_file);
+                        const auto& entry = trace_ring[(start + i) % trace_ring.size()];
+                        sh2_trace_line(entry.which, entry.step, entry.regs, line, sizeof(line));
+                        std::fputs(line, sh2_trace_file);
                     }
                     traced = trace_limit;  // one dump, at the first arrival
                     std::printf("sh2 trace: %zu lines written up to %c reaching %08X\n", held,
@@ -1171,6 +1182,7 @@ int run_summary(const std::filesystem::path& rom, int frames, const std::filesys
                     return;
                 }
                 ++traced;
+                sh2_trace_line(which, step, regs, line, sizeof(line));
                 std::fputs(line, sh2_trace_file);
             });
         std::printf("sh2 diagnostics: profile=%s trace=%s\n", sh2_profile ? "on" : "off",
@@ -3080,6 +3092,9 @@ void dump_screen_state(const mercury::genesis::Vdp& vdp, const std::filesystem::
 //   lost     writes at $200000 and up that no save memory or chip took
 //   chip     a save chip was driven that kSaveChipCarts does not know
 //   saved    bytes of save memory in use at the end
+//   reload   times the two H-interrupt rules would differ (hint_raise_on_reload)
+//   vlate    V counter reads that v_counter_steps_at_hblank would have changed
+//            in the line the V-interrupt comes in
 // and with --out writes six pictures of the run side by side, to be LOOKED at:
 // no number here can tell a menu from a game.
 int run_play_check(const std::filesystem::path& rom, int frames, const std::filesystem::path& out) {
@@ -3103,6 +3118,13 @@ int run_play_check(const std::filesystem::path& rom, int frames, const std::file
     static constexpr std::pair<char, Button> kLetters[] = {
         {'u', Button::up}, {'d', Button::down}, {'l', Button::left}, {'r', Button::right},
         {'a', Button::a},  {'b', Button::b},    {'c', Button::c},    {'s', Button::start}};
+    // That list wanders about in some menus for ever. MERCURY_PLAY_MENU=<letters>
+    // presses those buttons in turn instead, 8 frames in every 60, for the first
+    // 50 seconds, then the list above without START: "s", "sc", "sa", "a", "sssd"...
+    // A dot presses nothing.
+    const char* menu = std::getenv("MERCURY_PLAY_MENU");
+    constexpr int kMenuFrames = 3000;
+    char menu_held[2] = {0, 0};
     constexpr int kShots = 6;
     constexpr int kThumbWide = 160;
     constexpr int kThumbHigh = 120;
@@ -3121,10 +3143,16 @@ int run_play_check(const std::filesystem::path& rom, int frames, const std::file
             held = kSteps[step].held;
             // After 40 seconds only one START in four rounds of the list.
             if (*held == 's' && frame > 2400 && (frame / 660) % 2 != 0) held = "";
+            if (*held == 's' && menu != nullptr) held = "";
             if (++left >= kSteps[step].frames) {
                 left = 0;
                 step = (step + 1) % std::size(kSteps);
             }
+        }
+        if (menu != nullptr && *menu != 0 && frame < kMenuFrames) {
+            const auto turn = static_cast<std::size_t>(frame / 60) % std::strlen(menu);
+            menu_held[0] = frame >= 200 && frame % 60 < 8 ? menu[turn] : '\0';
+            held = menu_held;
         }
         for (const auto& [letter, button] : kLetters) {
             machine.port1().set_button(button, std::strchr(held, letter) != nullptr);
@@ -3178,9 +3206,11 @@ int run_play_check(const std::filesystem::path& rom, int frames, const std::file
     if (machine.battery_backed()) {
         for (const auto byte : machine.battery_snapshot()) saved += byte != 0xFF;
     }
-    std::printf("PLAY|black %d@%d|still %d@%d|end black %d still %d|pictures %d|exc %llu|lost %llu@%06X|chip %s|saved %zu\n",
+    std::printf("PLAY|black %d@%d|still %d@%d|end black %d still %d|pictures %d|exc %llu|lost %llu@%06X|chip %s|saved %zu|reload %llu|vlate %llu\n",
                 longest_black, black_from, longest_still, still_from, black, still, pictures, exceptions,
-                lost, first_lost, machine.unknown_save_chip_used() ? "UNKNOWN" : "-", saved);
+                lost, first_lost, machine.unknown_save_chip_used() ? "UNKNOWN" : "-", saved,
+                static_cast<unsigned long long>(machine.vdp().hint_changed_reloads()),
+                static_cast<unsigned long long>(machine.vdp().late_v_reads()));
     if (!out.empty()) {
         write_bmp24(out, strip, kShots * kThumbWide, kThumbHigh, kShots * kThumbWide);
     }
@@ -3930,6 +3960,11 @@ int main(int argc, char** argv) {
         const auto& vram = machine.vdp().vram();
         std::ofstream(out / "vram.bin", std::ios::binary)
             .write(reinterpret_cast<const char*>(vram.data()), static_cast<std::streamsize>(vram.size()));
+        if (machine.thirtytwox().adapter().enabled()) {
+            const auto& sdram = machine.thirtytwox().bus().sdram();
+            std::ofstream(out / "sdram.bin", std::ios::binary)
+                .write(reinterpret_cast<const char*>(sdram.data()), static_cast<std::streamsize>(sdram.size()));
+        }
         const auto& regs = machine.vdp().registers();
         std::ofstream(out / "regs.bin", std::ios::binary)
             .write(reinterpret_cast<const char*>(regs.data()), static_cast<std::streamsize>(regs.size()));

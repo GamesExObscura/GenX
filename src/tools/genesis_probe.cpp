@@ -3546,7 +3546,10 @@ int run_state_check(const std::filesystem::path& rom, int save_at, int distance,
         old.erase(old.begin() + 14, old.begin() + 14 + 1 + 3 * 8);
         auto old_owner = std::make_unique<mercury::genesis::Genesis>();
         auto& reader = *old_owner;
-        const bool plain = (machine.state_media() & ~mercury::genesis::Genesis::kMediaInPorts) == 0;
+        // A large serial save chip does not stop it either: the chip keeps
+        // what it holds (save_chip_tests).
+        const bool plain = (machine.state_media() & ~(mercury::genesis::Genesis::kMediaInPorts |
+                                                      mercury::genesis::Genesis::kMediaLargeSaveChip)) == 0;
         // What is in a port has a block near the end, which this does not cut
         // out: take the old state from a machine with pads in both.
         if (machine.state_media() != 0 && plain) {

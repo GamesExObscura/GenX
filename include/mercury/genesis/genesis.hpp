@@ -392,7 +392,7 @@ private:
         port1_.visit_state(ar);
         port2_.visit_state(ar);
         ext_.visit_state(ar);
-        eeprom_.visit_state(ar);
+        eeprom_.visit_state(ar, eeprom_.large() && (media & kMediaLargeSaveChip) == 0);
 
         ar(work_ram_);
         ar(z80_ram_);

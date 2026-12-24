@@ -169,6 +169,9 @@
     2 and Jack Nicklaus' Power Challenge Golf among them.
   - Pressing RESET wiped the save chip, and starting another game without
     closing GenX could carry the last game's save memory over into it.
+  - Save states from earlier versions still load in the games with the larger
+    chips. Those versions didn't know the chip, so the save in it stays as it
+    is.
 
 ## v1.1.9 (2026-12-20)
 

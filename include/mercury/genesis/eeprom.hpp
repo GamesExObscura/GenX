@@ -88,13 +88,18 @@ private:
     [[nodiscard]] bool device_drives_low() const noexcept;
 
   public:
+    // keep_contents: loading a state that knows nothing of a chip this large.
+    // The 256 bytes it does hold were never this chip's, so all of it stays.
     template <typename Archive>
-    void visit_state(Archive& ar) {
+    void visit_state(Archive& ar, bool keep_contents) {
         std::array<std::uint8_t, 256> low{};
         std::memcpy(low.data(), storage_.data(), low.size());
         ar(low);
+        const bool was_used = used_;
         if constexpr (Archive::loading()) {
-            std::memcpy(storage_.data(), low.data(), low.size());
+            if (!keep_contents) {
+                std::memcpy(storage_.data(), low.data(), low.size());
+            }
         }
         ar(phase_);
         ar(scl_);
@@ -106,9 +111,12 @@ private:
         ar(counter_);
         ar(address_);
         ar(used_);
+        if constexpr (Archive::loading()) {
+            used_ = used_ || (keep_contents && was_used);
+        }
     }
     // The rest of a chip of more than 256 bytes. States from before GenX knew
-    // these chips have no such block; what is in the chip then stays.
+    // these chips have no such block; see keep_contents above.
     [[nodiscard]] bool large() const noexcept { return size() > 256; }
     template <typename Archive>
     void visit_large_state(Archive& ar) {

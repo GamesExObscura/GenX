@@ -220,6 +220,18 @@ int main() {
         std::string error;
         check(machine.load_state_blob(state, error) && all_there(), name + ": a save state holds all of it");
 
+        if (cart.size > 256) {
+            // A state from before GenX knew the chip: made with nothing saved,
+            // and without the media bit that says the whole chip is in it.
+            Genesis before;
+            load(before, cart.serial);
+            auto old_state = before.save_state_blob();
+            old_state[14] &= static_cast<std::uint8_t>(~Genesis::kMediaLargeSaveChip);
+            check(machine.load_state_blob(old_state, error) && all_there(),
+                  name + ": an older GenX's save state leaves the save alone");
+            check(machine.battery_snapshot() == file, name + ": ...every byte of it");
+        }
+
         Genesis next;
         load(next, cart.serial);
         next.restore_battery(file);

@@ -386,7 +386,12 @@ void Genesis::reset_internal(bool power_on) noexcept {
     }
     // Per-game behaviour switches, applied before the CPU comes out of reset so
     // the very first instruction already runs under them.
-    const GameQuirks quirks = quirks_for(cartridge_.header());
+    // MERCURY_QUIRKS_OFF=1 runs a game without them, bar its save memory: does
+    // it still need them?
+    GameQuirks quirks = quirks_for(cartridge_.header());
+    if (const char* off = std::getenv("MERCURY_QUIRKS_OFF"); off != nullptr && *off == '1') {
+        quirks = GameQuirks{.force_sram = quirks.force_sram, .sram_start = quirks.sram_start, .sram_end = quirks.sram_end};
+    }
     // A DISC HAS NO HEADER TO LOOK UP, so the lookup above returns the
     // defaults for one and this has to come from the disc instead. Applied
     // here rather than in load_cd because reset() runs after it and would
@@ -394,12 +399,9 @@ void Genesis::reset_internal(bool power_on) noexcept {
     // silently doing, harmlessly only because the two happened to agree.
     core::M68kCpu::set_charge_ea_time(cd_mode_ ? disc_charges_ea_time()
                                                : quirks.charge_ea_time);
-    // MERCURY_HINT_ON_RELOAD=1 (or 0) overrides the table, for an A/B.
-    const char* on_reload = std::getenv("MERCURY_HINT_ON_RELOAD");
-    vdp_.set_hint_raise_on_reload(on_reload != nullptr ? *on_reload == '1' : quirks.hint_raise_on_reload);
-    vdp_.set_hint_reload_on_write(quirks.hint_reload_on_write);
-    vdp_.set_hint_run_in_vblank(quirks.hint_run_in_vblank);
-    vdp_.set_hint_count_active_only(quirks.hint_count_active_only);
+    // MERCURY_CONSOLE_RASTER=0 brings back the timing used up to 1.1.9.
+    const char* console_raster = std::getenv("MERCURY_CONSOLE_RASTER");
+    vdp_.set_console_raster(console_raster == nullptr || *console_raster != '0');
     // MERCURY_V_STEP=1 (or 0) overrides the table, for an A/B.
     const char* v_step = std::getenv("MERCURY_V_STEP");
     vdp_.set_v_counter_steps_at_hblank(v_step != nullptr ? *v_step == '1' : quirks.v_counter_steps_at_hblank);
@@ -407,11 +409,10 @@ void Genesis::reset_internal(bool power_on) noexcept {
     vdp_.set_ignore_midscreen_blank(quirks.ignore_midscreen_blank);
     vdp_.set_render_at_hblank(cd_mode_ ? disc_renders_at_hblank() : quirks.render_at_hblank);
     if (std::getenv("MERCURY_QUIRK_LOG") != nullptr) {
-        std::printf("quirks applied: ea=%d raise_on_reload=%d reload_on_write=%d run_in_vblank=%d edges=%d sram=%d(%06X-%06X) count_active_only=%d render_at_hblank=%d\n",
-                    quirks.charge_ea_time ? 1 : 0, quirks.hint_raise_on_reload ? 1 : 0,
-                    quirks.hint_reload_on_write ? 1 : 0, quirks.hint_run_in_vblank ? 1 : 0,
-                    quirks.blank_display_edges ? 1 : 0, quirks.force_sram ? 1 : 0,
-                    quirks.sram_start, quirks.sram_end, quirks.hint_count_active_only ? 1 : 0,
+        std::printf("quirks applied: ea=%d edges=%d midscreen_blank_ignored=%d v_step=%d sram=%d(%06X-%06X) render_at_hblank=%d\n",
+                    quirks.charge_ea_time ? 1 : 0, quirks.blank_display_edges ? 1 : 0,
+                    quirks.ignore_midscreen_blank ? 1 : 0, quirks.v_counter_steps_at_hblank ? 1 : 0,
+                    quirks.force_sram ? 1 : 0, quirks.sram_start, quirks.sram_end,
                     quirks.render_at_hblank ? 1 : 0);
     }
     forced_sram_ = quirks.force_sram;

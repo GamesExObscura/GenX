@@ -39,7 +39,11 @@ constexpr std::size_t kRegDmaSourceHigh = 0x17;
 // value * 255 / 7 rather than a shift.
 // How long after the vertical interrupt flag is raised the request reaches the
 // CPU. Roughly one instruction plus the 68000's exception acknowledge.
-constexpr std::int32_t kVintAssertDelayCycles = 64;
+// MERCURY_VINT_DELAY=<cycles> tries another.
+const std::int32_t kVintAssertDelayCycles = [] {
+    const char* e = std::getenv("MERCURY_VINT_DELAY");
+    return e != nullptr ? static_cast<std::int32_t>(std::atoi(e)) : std::int32_t{64};
+}();
 
 // MERCURY_CRAM_DMA_LOG=<file> (optional MERCURY_CRAM_DMA_LOG_FRAMES=a-b): every
 // DMA into colour RAM, every display on/off, and every drawn line with the
@@ -187,6 +191,7 @@ void Vdp::reset() noexcept {
     vscroll_latch_.fill(0);
     hscroll_mode_latch_ = 0;
     hscroll_base_latch_ = 0;
+    hscroll_latch_.fill(0);
     frames_elapsed_ = 0;
     line_counter_ = 0;
     vertical_interrupt_pending_ = false;
@@ -513,7 +518,7 @@ void Vdp::write_register(std::uint8_t index, std::uint8_t value) noexcept {
             const char* e = std::getenv("MERCURY_HINT_RELOAD_NOW");
             return e != nullptr && e[0] != '0';
         }();
-        if (reload_now || hint_reload_on_write_) {
+        if (reload_now) {
             line_counter_ = value;
         }
         return;
@@ -1143,6 +1148,9 @@ void Vdp::commit_interrupt_enables() noexcept {
 void Vdp::acknowledge_interrupt() noexcept {
     if (vertical_interrupt_pending_ && (registers_[kRegModeSet2] & 0x20) != 0) {
         vertical_interrupt_pending_ = false;
+        if (horizontal_interrupt_pending_ && hint_raised_line_ == active_scanlines() && (registers_[kRegModeSet1] & 0x10) != 0) {
+            ++late_last_hints_;
+        }
         if (vint_f_hw()) {
             vint_flag_ = false;  // F is retired by the acknowledge, not by reads
         }
@@ -1152,6 +1160,9 @@ void Vdp::acknowledge_interrupt() noexcept {
     }
     if (horizontal_interrupt_pending_ && (registers_[kRegModeSet1] & 0x10) != 0) {
         horizontal_interrupt_pending_ = false;
+        if (hint_raised_line_ == active_scanlines() && vint_assert_delay_ > 0) {
+            ++early_last_hints_;
+        }
         note_int_event("ACK retired HINT");
         return;
     }
@@ -1207,11 +1218,24 @@ void Vdp::sanitize_loaded() noexcept {
     if (vint_assert_delay_ > kVintAssertDelayCycles || vint_assert_delay_ < 0) {
         vint_assert_delay_ = 0;
     }
-    // Where this line's horizontal scroll comes from is not saved; it is what
-    // the registers say now. States are taken as a frame completes, which is
-    // the very moment advance_cycles takes it anyway.
+    // What the line in progress took of the scroll is not saved; it is what
+    // the registers and memories say now. States are taken as a frame
+    // completes, which is the very moment advance_cycles takes it anyway.
+    sample_line_scroll();
+}
+
+void Vdp::sample_line_scroll() noexcept {
     hscroll_mode_latch_ = static_cast<std::uint8_t>(registers_[kRegModeSet3] & 0x03);
     hscroll_base_latch_ = static_cast<std::uint8_t>(registers_[kRegHScrollBase] & 0x3F);
+    if (!console_raster_) {
+        return;
+    }
+    hscroll_latch_[0] = read_horizontal_scroll(scanline_, false);
+    hscroll_latch_[1] = read_horizontal_scroll(scanline_, true);
+    if (!hblank_timing()) {  // else taken as the blank began, in advance_cycles
+        vscroll_latch_[0] = vsram_[0];
+        vscroll_latch_[1] = vsram_[1];
+    }
 }
 
 void Vdp::derive_raster_samples() noexcept {
@@ -1273,12 +1297,24 @@ bool Vdp::advance_cycles(std::uint32_t m68k_cycles) noexcept {
         }
         line_rendered_ = false;
 
-        // Line counter: decrements across the active area plus the first
-        // blanked line, reloading from register 10 everywhere else.
-        // Lines 0..active INCLUSIVE count; everything above reloads. Narrowing
-        // this to 0..active-1 to match the reference implementation's
-        // active-display loop was tried and it breaks Lemmings 2, which runs
-        // with V-int disabled and drives everything off H-interrupts.
+        // Line counter. The chip counts as a line BEGINS, its number already
+        // on the V counter, for lines 0 to 224, and holds the counter reloaded
+        // from register 10 everywhere else.
+        //
+        // Marvel Land's own code shows the lines. Its V-interrupt handler sets
+        // 32, its H-interrupt handler writes 133 when it reads line $20 and
+        // recolours the status bar when it reads line $C7: interrupts on 32,
+        // 65 and 199. That takes a count at line 0, and a reload in the
+        // instant of raising - the 133 written on line 32 is not for the next
+        // interrupt but for the one after.
+        //
+        // Up to 1.1.9 GenX counted at the END of lines 0 to 224 and raised one
+        // step ahead of the reload, so a new interval came into force one
+        // interrupt too soon. OutRun, Road Rash II and 3, Bonanza Bros., NBA
+        // Live 95 and 96 and many more drew parts of the screen with the wrong
+        // stage of their chain, and eight others had been given switches of
+        // their own to get round it. console_raster_ off brings that back, to
+        // compare against; the next two switches belong to it.
         // MERCURY_HINT_VBLANK_RUN=1 keeps the counter running through vblank
         // instead of holding it reloaded. A chain that needs a whole number of
         // interrupts per frame gets a different number under each rule, so the
@@ -1293,47 +1329,36 @@ bool Vdp::advance_cycles(std::uint32_t m68k_cycles) noexcept {
             const char* e = std::getenv("MERCURY_HINT_ACTIVE_EXCL");
             return e != nullptr && e[0] != '0';
         }();
-        // GameQuirks::hint_count_active_only is the same rule for one game.
-        const std::uint32_t count_top = (active_excl || hint_count_active_only_) ? active - 1 : active;
-        if (scanline_ <= count_top || vblank_run || hint_run_in_vblank_) {
+        const std::uint32_t entering = scanline_ + 1 >= lines_per_frame() ? 0 : scanline_ + 1;
+        const std::uint32_t count_top = active_excl ? active - 1 : active;
+        if (console_raster_ ? entering <= active : scanline_ <= count_top || vblank_run) {
             // How many lines actually run the counter, and what reload value
             // they see. If these do not match expectations the fault is in the
             // surrounding loop, not in the counter arithmetic.
             ++line_counter_ticks_;
             line_counter_reload_sum_ += registers_[kRegLineCounter];
-            // The request is raised on the line BEFORE the counter expires, so
-            // the handler runs during the line it was meant for and reads that
-            // line from the V counter. Raising it on the expiry line instead
-            // makes every handler see the following line - which silently
-            // shifts the parity of the values software can observe, and a game
-            // watching for one specific odd line then never sees it.
-            // Reload AND raise on the same line, using the reload value as it
-            // stands BEFORE the handler runs. This is not cosmetic: a handler
-            // that reprograms register 10 - which is how raster chains walk
-            // down the screen - should not have its new value take effect until
-            // the interval after next. Reloading on the following line instead
-            // applies the new value one interval early and silently costs the
-            // game an interrupt per frame. Time Killers' chain needs five and
-            // was getting four.
+            // Reload AND raise together, using the reload value as it stands
+            // BEFORE the handler runs. This is not cosmetic: a handler that
+            // reprograms register 10 - which is how raster chains walk down the
+            // screen - must not have its new value take effect until the
+            // interval after next.
             bool expired = false;
             if (line_counter_ == 0) {
                 line_counter_ = registers_[kRegLineCounter];
                 hint_changed_reloads_ += hint_raised_with_ != line_counter_ ? 1 : 0;
-                if (hint_raise_on_reload_) {
-                    expired = true;
-                }
+                expired = console_raster_;
             } else {
                 --line_counter_;
             }
-            // Deliberately AFTER the reload, not inside the else: a reload value
-            // of zero leaves the counter at zero, which must raise on every
-            // line. Folding this into the else silently stops a game that sets
-            // register 10 to zero from ever getting an H-interrupt at all.
-            if (!hint_raise_on_reload_ && line_counter_ == 0) {
+            // The old rule. AFTER the reload, not inside the else: a reload
+            // value of zero leaves the counter at zero, which must raise on
+            // every line.
+            if (!console_raster_ && line_counter_ == 0) {
                 expired = true;
             }
             if (expired) {
                 hint_raised_with_ = registers_[kRegLineCounter];
+                hint_raised_line_ = entering;
                 // Counted separately from the interrupts the CPU actually
                 // takes: the request is a single level-triggered line, so if
                 // software does not acknowledge one before the next expiry the
@@ -1401,11 +1426,11 @@ bool Vdp::advance_cycles(std::uint32_t m68k_cycles) noexcept {
         // chip has already fetched line 174's scroll the old way by then, and
         // the per-line table only starts at 175. Taking the mode when the line
         // was drawn gave line 174 an unused table entry - a one-pixel strip of
-        // background that slid against the rest. Only WHERE the scroll comes
-        // from is taken here; the values themselves are still read when the
-        // line is drawn, as every other game has been tuned against.
-        hscroll_mode_latch_ = static_cast<std::uint8_t>(registers_[kRegModeSet3] & 0x03);
-        hscroll_base_latch_ = static_cast<std::uint8_t>(registers_[kRegHScrollBase] & 0x3F);
+        // background that slid against the rest. The same goes for the values:
+        // a road, or a stretched logo such as Contra - Hard Corps' title,
+        // rewrites the whole-screen scroll in a handler on every line, and
+        // each write is for the line after.
+        sample_line_scroll();
         // A long step can carry past the next line's blank as well.
         render_if_due();
     }
@@ -1423,7 +1448,9 @@ void Vdp::begin_frame() noexcept {
     // for one specific ODD value of the V counter (0xCF) to lock its chain. With
     // the reload skipped the handler only ever observes even V, the hunt never
     // catches, and the game sits in its 2-line search mode forever.
-    line_counter_ = registers_[kRegLineCounter];
+    if (!console_raster_) {
+        line_counter_ = registers_[kRegLineCounter];
+    }
 }
 
 // --- rendering -------------------------------------------------------------
@@ -1441,6 +1468,10 @@ void Vdp::unpack_color(std::uint16_t entry, std::uint8_t* rgb) noexcept {
 }
 
 std::uint16_t Vdp::horizontal_scroll(std::uint32_t line, bool plane_b) const noexcept {
+    return console_raster_ && line == scanline_ ? hscroll_latch_[plane_b ? 1 : 0] : read_horizontal_scroll(line, plane_b);
+}
+
+std::uint16_t Vdp::read_horizontal_scroll(std::uint32_t line, bool plane_b) const noexcept {
     // Mode and table as they were when the line began - see advance_cycles.
     const std::uint32_t base = static_cast<std::uint32_t>(hscroll_base_latch_) << 10;
     std::uint32_t offset = 0;
@@ -1463,10 +1494,10 @@ std::uint16_t Vdp::vertical_scroll(std::uint32_t column, bool plane_b) const noe
         return e == nullptr ? 0L : std::strtol(e, nullptr, 10);
     }();
     if ((registers_[kRegModeSet3] & 0x04) == 0) {
-        // Full screen: the value latched in the blank before this line (see
-        // advance_cycles), not whatever VSRAM holds by the time it is drawn.
+        // Full screen: the value latched before this line (see
+        // sample_line_scroll), not whatever VSRAM holds by the time it is drawn.
         const std::size_t which = plane_b ? 1 : 0;
-        const std::uint16_t value = hblank_timing() ? vscroll_latch_[which] : vsram_[which];
+        const std::uint16_t value = console_raster_ || hblank_timing() ? vscroll_latch_[which] : vsram_[which];
         return static_cast<std::uint16_t>((value + adj) & 0x03FF);
     }
     // Per two cells: one entry pair every 16 pixels.

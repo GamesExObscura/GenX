@@ -61,15 +61,13 @@ public:
     // a read hook back into the bus. Set by the machine at construction.
     using MemoryReader = std::function<std::uint16_t(std::uint32_t)>;
 
-    // See GameQuirks::hint_raise_on_reload. Default is the behaviour the whole
-    // library was verified against.
-    void set_hint_raise_on_reload(bool on) noexcept { hint_raise_on_reload_ = on; }
-    // See GameQuirks::hint_reload_on_write and ::hint_run_in_vblank.
-    void set_hint_reload_on_write(bool on) noexcept { hint_reload_on_write_ = on; }
-    void set_hint_run_in_vblank(bool on) noexcept { hint_run_in_vblank_ = on; }
-    // See GameQuirks::hint_count_active_only.
-    void set_hint_count_active_only(bool on) noexcept { hint_count_active_only_ = on; }
-    [[nodiscard]] bool hint_count_active_only() const noexcept { return hint_count_active_only_; }
+    // The console's line timing: the line counter counts as each of lines 0 to
+    // 224 begins and reloads in the instant it raises its interrupt, and a
+    // line's whole-screen scroll is what it was before that interrupt's
+    // handler ran. Off is what GenX did up to 1.1.9 - the interrupt a step
+    // ahead of the reload, the scroll read as the line is drawn - and is kept
+    // only to compare against (MERCURY_CONSOLE_RASTER=0).
+    void set_console_raster(bool on) noexcept { console_raster_ = on; }
     // See GameQuirks::v_counter_steps_at_hblank.
     void set_v_counter_steps_at_hblank(bool on) noexcept { v_counter_steps_at_hblank_ = on; }
     // See GameQuirks::blank_display_edges.
@@ -331,10 +329,17 @@ public:
     // causes - writes that never arrive, and writes that arrive carrying zero -
     // and only a per-target count tells them apart.
     [[nodiscard]] std::uint64_t hint_raise_count() const noexcept { return hint_raise_count_; }
-    // How often register 10 changed between an H-interrupt and the reload that
-    // follows it under the default rule: the times hint_raise_on_reload would
-    // have made a difference. Zero means the game cannot tell the two apart.
+    // How often register 10 had changed since the last H-interrupt when the
+    // counter reloaded. Zero means the game never changes its interval between
+    // interrupts, and only an interval of 0 can tell the console's rule from
+    // the one GenX used up to 1.1.9.
     [[nodiscard]] std::uint64_t hint_changed_reloads() const noexcept { return hint_changed_reloads_; }
+    // The H-interrupt of the first blanked line, with register 10 at 0: how
+    // often the 68000 took it ahead of the V-interrupt, as a console does, and
+    // how often only after it - a chain the V-interrupt has just started again
+    // then runs the whole next frame a line ahead of itself.
+    [[nodiscard]] std::uint64_t early_last_hints() const noexcept { return early_last_hints_; }
+    [[nodiscard]] std::uint64_t late_last_hints() const noexcept { return late_last_hints_; }
     // How often the counters were read in the part of a line where a console's
     // V counter has stepped already: the times v_counter_steps_at_hblank would
     // have made a difference.
@@ -386,6 +391,8 @@ private:
     [[nodiscard]] std::uint16_t plane_width_cells() const noexcept;
     [[nodiscard]] std::uint16_t plane_height_cells() const noexcept;
     [[nodiscard]] std::uint16_t horizontal_scroll(std::uint32_t line, bool plane_b) const noexcept;
+    [[nodiscard]] std::uint16_t read_horizontal_scroll(std::uint32_t line, bool plane_b) const noexcept;
+    void sample_line_scroll() noexcept;
     [[nodiscard]] std::uint16_t vertical_scroll(std::uint32_t column, bool plane_b) const noexcept;
     [[nodiscard]] bool window_covers(std::uint32_t cell_x, std::uint32_t line) const noexcept;
 
@@ -565,16 +572,16 @@ private:
     // See kHblankStartCycle in vdp.cpp.
     bool line_rendered_ = false;
     // Full-screen vertical scroll (planes A and B) as sampled in the blank
-    // before the line being drawn. See advance_cycles.
+    // before the line being drawn. See sample_line_scroll.
     std::array<std::uint16_t, 2> vscroll_latch_{};
-    // WHERE the current line's horizontal scroll comes from - register 11's
-    // mode bits and register 13's table address - as they stood when the line
-    // began. The chip fetches the line's scroll in the blank before it, ahead
-    // of any H-interrupt handler. Not saved: a state is restored between
-    // lines' worth of work and taken from the registers then (see
-    // derive_raster_samples). See horizontal_scroll.
+    // The current line's horizontal scroll, and WHERE it comes from - register
+    // 11's mode bits and register 13's table address - as they stood when the
+    // line began. The chip fetches the line's scroll in the blank before it,
+    // ahead of any H-interrupt handler. Not saved: a state is taken as a frame
+    // completes, and they are sampled again then (see sanitize_loaded).
     std::uint8_t hscroll_mode_latch_ = 0;
     std::uint8_t hscroll_base_latch_ = 0;
+    std::array<std::uint16_t, 2> hscroll_latch_{};
     std::uint32_t frames_elapsed_ = 0;
     // Counts down once per active line and fires the H interrupt at zero, then
     // reloads from register 10. Same reload-value rule as the Master System's
@@ -627,11 +634,11 @@ private:
     std::uint64_t hint_changed_reloads_ = 0;
     std::uint64_t late_v_reads_ = 0;
     std::uint8_t hint_raised_with_ = 0;
+    std::uint32_t hint_raised_line_ = 0;
+    std::uint64_t early_last_hints_ = 0;
+    std::uint64_t late_last_hints_ = 0;
     std::uint64_t total_dma_cycles_ = 0;
-    bool hint_raise_on_reload_ = false;
-    bool hint_reload_on_write_ = false;
-    bool hint_run_in_vblank_ = false;
-    bool hint_count_active_only_ = false;
+    bool console_raster_ = true;
     bool v_counter_steps_at_hblank_ = false;
     bool blank_display_edges_ = false;
     bool ignore_midscreen_blank_ = false;

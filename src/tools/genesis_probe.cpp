@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "mercury/genesis/game_quirks.hpp"
 #include "mercury/genesis/genesis.hpp"
 #include "mercury/segacd/bios.hpp"
 #include "mercury/segacd/disc.hpp"
@@ -3092,7 +3093,7 @@ void dump_screen_state(const mercury::genesis::Vdp& vdp, const std::filesystem::
 //   lost     writes at $200000 and up that no save memory or chip took
 //   chip     a save chip was driven that kSaveChipCarts does not know
 //   saved    bytes of save memory in use at the end
-//   reload   times the two H-interrupt rules would differ (hint_raise_on_reload)
+//   reload   times an H-interrupt chain changed its interval (hint_changed_reloads)
 //   vlate    counter reads late in a line, that v_counter_steps_at_hblank would
 //            have changed
 // and with --out writes six pictures of the run side by side, to be LOOKED at:
@@ -3135,6 +3136,28 @@ int run_play_check(const std::filesystem::path& rom, int frames, const std::file
     int black = 0, longest_black = 0, black_from = 0, still = 0, longest_still = 0, still_from = 0;
     std::uint64_t last_picture = 0;
     int pictures = 0;
+    // MERCURY_PLAY_AB=console|vstep: the game against itself with one VDP rule the
+    // other way round. Every two seconds a second machine takes over the state,
+    // turns the rule (the console's line timing or v_counter_steps_at_hblank), and
+    // both play the next eight frames with the same buttons - the same scene,
+    // so whatever differs is the rule. The six scenes that differ most go to
+    // <--out>_ab.bmp, as it is on the left and turned on the right. Any other
+    // value turns nothing, which has to come out as no difference at all.
+    const char* ab = std::getenv("MERCURY_PLAY_AB");
+    const std::string ab_rule = ab != nullptr ? ab : "";
+    constexpr int kAbEvery = 120;
+    constexpr int kAbRun = 8;
+    struct Scene { int frame; int rows; std::vector<std::uint8_t> picture; };
+    std::vector<Scene> scenes;
+    int ab_tried = 0, ab_differ = 0;
+    std::unique_ptr<mercury::genesis::Genesis> turned;
+    static constexpr std::size_t kUnmeant[] = {2, 3, 4, 5, 8, 10, 11};
+    std::array<std::pair<int, std::uint32_t>, std::size(kUnmeant)> first_taken;
+    first_taken.fill({-1, 0});
+    if (ab != nullptr) {
+        turned = std::make_unique<mercury::genesis::Genesis>();
+        if (!load_image(*turned, rom).loaded) return 1;
+    }
     for (int frame = 0; frame < frames; ++frame) {
         const char* held = "";
         if (left < 0) {
@@ -3157,11 +3180,53 @@ int run_play_check(const std::filesystem::path& rom, int frames, const std::file
         for (const auto& [letter, button] : kLetters) {
             machine.port1().set_button(button, std::strchr(held, letter) != nullptr);
         }
+        const int ab_step = frame % kAbEvery;
+        if (turned != nullptr && ab_step < kAbRun) {
+            if (ab_step == 0) {
+                std::string error;
+                if (!turned->load_state_blob(machine.save_state_blob(), error)) {
+                    std::printf("play A/B: %s\n", error.c_str());
+                    return 1;
+                }
+                const auto quirks = mercury::genesis::quirks_for(machine.cartridge().header());
+                turned->vdp().set_console_raster(ab_rule != "console");
+                turned->vdp().set_v_counter_steps_at_hblank(quirks.v_counter_steps_at_hblank != (ab_rule == "vstep"));
+            }
+            for (const auto& [letter, button] : kLetters) {
+                turned->port1().set_button(button, std::strchr(held, letter) != nullptr);
+            }
+            turned->run_frame();
+        }
         machine.run_frame();
+        // Where each kind of unmeant exception was taken first.
+        for (std::size_t i = 0; i < std::size(kUnmeant); ++i) {
+            if (first_taken[i].first < 0 && machine.m68k().exception_tally()[kUnmeant[i]] != 0) {
+                first_taken[i] = {frame, machine.m68k().last_exception_pc()};
+            }
+        }
         const auto& vdp = machine.vdp();
         const auto& pixels = vdp.frame_pixels();
         const int width = static_cast<int>(vdp.screen_width());
         const int height = static_cast<int>(vdp.screen_height());
+        if (turned != nullptr && ab_step == kAbRun - 1) {
+            ++ab_tried;
+            const auto& others = turned->vdp().frame_pixels();
+            Scene scene{frame, 0, std::vector<std::uint8_t>(kStride * 2 * 224, 0)};
+            for (int y = 0; y < std::min(height, 224); ++y) {
+                const auto* a = pixels.data() + static_cast<std::size_t>(y) * kStride;
+                const auto* b = others.data() + static_cast<std::size_t>(y) * kStride;
+                scene.rows += std::memcmp(a, b, static_cast<std::size_t>(width) * 3) != 0 ? 1 : 0;
+                std::memcpy(scene.picture.data() + static_cast<std::size_t>(y) * kStride * 2, a, kStride);
+                std::memcpy(scene.picture.data() + (static_cast<std::size_t>(y) * 2 + 1) * kStride, b, kStride);
+            }
+            if (scene.rows > 0) {
+                ++ab_differ;
+                scenes.push_back(std::move(scene));
+                std::stable_sort(scenes.begin(), scenes.end(),
+                                 [](const Scene& p, const Scene& q) { return p.rows > q.rows; });
+                if (scenes.size() > 6) scenes.pop_back();
+            }
+        }
         std::uint64_t hash = 1469598103934665603ull;
         bool one_colour = true;
         for (int y = 0; y < height; ++y) {
@@ -3194,7 +3259,7 @@ int run_play_check(const std::filesystem::path& rom, int frames, const std::file
     }
     const auto& tally = machine.m68k().exception_tally();
     unsigned long long exceptions = 0;
-    for (const std::size_t vector : {2u, 3u, 4u, 5u, 8u, 10u, 11u}) exceptions += tally[vector];
+    for (const std::size_t vector : kUnmeant) exceptions += tally[vector];
     unsigned long long lost = 0;
     std::uint32_t first_lost = 0;
     for (const auto& [address, count] : machine.dropped_rom_writes()) {
@@ -3206,13 +3271,39 @@ int run_play_check(const std::filesystem::path& rom, int frames, const std::file
     if (machine.battery_backed()) {
         for (const auto byte : machine.battery_snapshot()) saved += byte != 0xFF;
     }
-    std::printf("PLAY|black %d@%d|still %d@%d|end black %d still %d|pictures %d|exc %llu|lost %llu@%06X|chip %s|saved %zu|reload %llu|vlate %llu\n",
+    std::printf("PLAY|black %d@%d|still %d@%d|end black %d still %d|pictures %d|exc %llu|lost %llu@%06X|chip %s|saved %zu|reload %llu|vlate %llu|last %llu/%llu\n",
                 longest_black, black_from, longest_still, still_from, black, still, pictures, exceptions,
                 lost, first_lost, machine.unknown_save_chip_used() ? "UNKNOWN" : "-", saved,
                 static_cast<unsigned long long>(machine.vdp().hint_changed_reloads()),
-                static_cast<unsigned long long>(machine.vdp().late_v_reads()));
+                static_cast<unsigned long long>(machine.vdp().late_v_reads()),
+                static_cast<unsigned long long>(machine.vdp().early_last_hints()),
+                static_cast<unsigned long long>(machine.vdp().late_last_hints()));
     if (!out.empty()) {
         write_bmp24(out, strip, kShots * kThumbWide, kThumbHigh, kShots * kThumbWide);
+    }
+    if (exceptions != 0) {
+        std::printf("EXC");
+        for (std::size_t i = 0; i < std::size(kUnmeant); ++i) {
+            if (tally[kUnmeant[i]] == 0) continue;
+            std::printf("|vector %zu x%llu first in frame %d, stacked PC %06X", kUnmeant[i],
+                        static_cast<unsigned long long>(tally[kUnmeant[i]]), first_taken[i].first, first_taken[i].second);
+        }
+        std::printf("\n");
+    }
+    if (turned != nullptr) {
+        std::printf("AB|%s|scenes %d|differ %d|rows", ab_rule.c_str(), ab_tried, ab_differ);
+        std::vector<std::uint8_t> sheet;
+        for (const auto& scene : scenes) {
+            std::printf(" %d@%d", scene.rows, scene.frame);
+            sheet.insert(sheet.end(), scene.picture.begin(), scene.picture.end());
+        }
+        std::printf("\n");
+        if (!out.empty() && !scenes.empty()) {
+            auto path = out;
+            path.replace_filename(out.stem().string() + "_ab.bmp");
+            write_bmp24(path, sheet, static_cast<std::uint32_t>(kStride / 3 * 2),
+                        static_cast<std::uint32_t>(224 * scenes.size()), static_cast<std::uint32_t>(kStride / 3 * 2));
+        }
     }
     return 0;
 }

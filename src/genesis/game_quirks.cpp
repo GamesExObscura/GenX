@@ -38,7 +38,7 @@ struct QuirkEntry {
 // El. Viento looked like it needed charge_ea_time - it sat on a flat 2-colour
 // screen without it - but it was only waiting for a button press, and once the
 // test harness pressed one it reached 63.9% coverage either way.
-constexpr std::array<QuirkEntry, 26> kTable{{
+constexpr std::array<QuirkEntry, 21> kTable{{
     // NBA Live 98 (USA), serial "GM T-172186-00". Its header declares no
     // battery RAM - the SRAM tag is two spaces - but the game saves rosters and
     // settings. Without a window mapped it reads its save area as open bus and
@@ -51,35 +51,11 @@ constexpr std::array<QuirkEntry, 26> kTable{{
     // its window two bytes wide on purpose, having shadowed real ROM and broken
     // other games when it was the full 64KB.
     //
-    // It also drives its menus from a per-line H-interrupt chain: register 10
-    // sits at 0 for the whole active area and the handler writes plane A's
-    // vertical scroll on every scanline, which is how the pop-up selectors
-    // (arcade/custom/simulation, rookie/starter/all star, the rules and top
-    // users screens) get a window into the middle of the plane. At line 219 the
-    // chain sets register 10 to 8 to stop the per-line interrupts, and the
-    // vblank handler is supposed to set it back to 0 before the next frame.
-    //
-    // Measured: the V-interrupt IS taken every frame at line 224, but the
-    // handler only reaches that write every OTHER frame - so alternate frames
-    // run the whole screen at 9-line interrupt spacing instead of 1. At that
-    // spacing the scroll window lands 3 lines low: the first list entry loses
-    // its top rows and a ghost copy of it appears above the list, which is
-    // exactly the "extra arcade near the top" and the corruption over "top
-    // users". Frames alternate good/bad, so on screen it reads as both at once.
-    //
-    // Running the line counter through vblank hands the chain the interrupt it
-    // is waiting for and every frame then renders identically and correctly -
-    // measured over frames 4350-4355, all six clean. This is a workaround, not
-    // the cure: the real defect is whatever delays that vblank write by a frame,
-    // and it is worth another look once there is a way to trace the handler.
-    // charge_ea_time was tried here too - the comment on ea_cycles() names this
-    // game - and it changed which frame was bad without stopping the alternation.
     // Fields must be listed in declaration order - a designated initialiser out
     // of order is a compile error, not a silent misassignment, which is the
     // whole reason this table stopped using positional initialisers.
     {"GMT17218600", GameQuirks{.force_sram = true,
-                               .sram_start = 0x200000, .sram_end = 0x20FFFF,
-                               .hint_run_in_vblank = true}},
+                               .sram_start = 0x200000, .sram_end = 0x20FFFF}},
 
     // Lemmings 2 - The Tribes (USA), serial "GM T-113036-00". Runs with V-int
     // disabled and drives everything from a six-stage H-interrupt chain, which
@@ -89,26 +65,10 @@ constexpr std::array<QuirkEntry, 26> kTable{{
     // in 1500 frames. Stage 5 blanks the display and sets register 10 to 7,
     // stage 0 un-blanks it and sets 0x2F back.
     //
-    // That only holds still if the chain consumes a whole number of interrupts
-    // per frame. Under the documented counter rules it gets 4.91, so the chain
-    // completes 0.82 cycles a frame and the 8-line blank walks the screen -
-    // measured landing on lines 47, 95, 143 and 191, which is the flicker, and
-    // 960 of 1225 blanks fell outside the window the game's own code declares
-    // safe. Frames went fully black where the blank swallowed the picture.
-    //
-    // Both switches are needed and neither helps alone: separately the blank
-    // still wandered over four lines in 12-14 of 14 sampled frames, together in
-    // 5, and the intro renders instead of stalling.
-    // Named fields, not positional. A comment saying which field a value is
-    // meant for is not checked by anything, and a mismatch here is invisible:
-    // the game just behaves as if the switch had never been set.
-    // Named fields: the same table used positional initialisers and a
-    // mismatch there is invisible - the game simply behaves as if the switch
-    // were never set, which cost hours of chasing the wrong subsystem.
-    {"GMT11303600", GameQuirks{.hint_reload_on_write = true,
-                               .hint_run_in_vblank = true,
-                               .blank_display_edges = true,
-                               .ignore_midscreen_blank = true}},
+    // The chain itself needs nothing special. The two switches are for what
+    // shows at the edges of the picture and for a blank that comes late: see
+    // GameQuirks.
+    {"GMT11303600", GameQuirks{.blank_display_edges = true, .ignore_midscreen_blank = true}},
 
     // Fatal Rewind (USA, Europe) (Rev A), serial "GM T-50256 -00". Enables HINT
     // and then VINT on consecutive instructions three scanlines before vblank,
@@ -118,34 +78,6 @@ constexpr std::array<QuirkEntry, 26> kTable{{
     // is decided by instruction timing.
     {"GMT5025600", GameQuirks{.charge_ea_time = true}},
 
-    // Time Killers (USA), serial "GM T-100046-00". Its H-interrupt raster chain
-    // has five stages but only four fit in a frame at the intervals it programs
-    // - unless the interrupt is raised on the reload line, which yields one
-    // extra interrupt at the previous spacing. Without it the final stage never
-    // runs, the tick its whole task scheduler is gated on never advances, and
-    // the screen stays black. Applied per-game because Lemmings 2 breaks under
-    // the same rule.
-    // (charge_ea_time was also tried here - it is reported to "need accurate
-    // timing" - and measured to change nothing.)
-    {"GMT10004600", GameQuirks{.hint_raise_on_reload = true}},
-
-    // Triple Play - Gold Edition (USA), serial "GM T-172116-00" (issue #8).
-    // Its menus are drawn on the far half of a 128-cell plane and scrolled in
-    // by an H-interrupt chain read from a table in RAM: each interrupt writes
-    // register 10 and jumps to a routine. The vblank leaves register 10 at 0,
-    // and the first handler (line 1) sets 45 - so under the reload-and-raise
-    // rule the counter, already reloaded with 0, expires again on the very
-    // next line, and that is the interrupt that reloads 45. The chain then
-    // fires at lines 1, 2, 48 and 193, and the third stage - the menu scroll
-    // - lands at line 48. Under the default rule the 0 -> 45 change takes the
-    // line-2 interrupt away, every later stage moves up one slot, the menu
-    // scroll lands at line 192 and the menu body shows plane A's empty left
-    // half: "selections in the menu are missing". Genesis Plus GX counts it
-    // the same way (reload and raise on the decrement past zero).
-    {"GMT17211600", GameQuirks{.hint_raise_on_reload = true}},
-    // Triple Play 96 (USA), serial "GM T-172026-04": the same engine and the
-    // same empty Game Setup menu without it.
-    {"GMT17202604", GameQuirks{.hint_raise_on_reload = true}},
     // Bram Stoker's Dracula (USA), serial "GM T-93016 -01". Its V-int handler
     // reads the V counter 350-odd cycles in and leaves the screen alone when it
     // is still below $E1 ($019D50). On the console it has just stepped to $E1
@@ -158,21 +90,6 @@ constexpr std::array<QuirkEntry, 26> kTable{{
     // That is line 224's number, and the V-interrupt has the whole of line 224,
     // so the wait only ever ends in the blank of the line before.
     {"GMT8301600", GameQuirks{.v_counter_steps_at_hblank = true}},
-
-    // Shadow of the Beast II (USA, Europe), serial "GM T-50456 -00". The levels
-    // showed their top 53 lines and nothing under them: the chain that paints
-    // the sky down the screen ran one stage ahead of itself.
-    {"GMT5045600", GameQuirks{.hint_raise_on_reload = true}},
-
-    // 3 Ninjas Kick Back (USA), serial "GM T-113076-00". Black for good after
-    // choosing a player. Its V-int sets register 10 to 13, and the H-int
-    // handler writes 255 there and counts itself ($FFF1B0): the first of a
-    // frame only turns the picture on, and the SECOND runs the sound driver.
-    // The loader starts a tune and waits at $000ACC for the driver to take it.
-    // Under the default rule the 255 replaces the 13 of the second interrupt,
-    // which then never comes, so there was no sound driver and no end to the
-    // wait.
-    {"GMT11307600", GameQuirks{.hint_raise_on_reload = true}},
 
     // HardBall III (USA) (Unl), serial "GM ACLD012 -00". An Accolade cartridge
     // with battery RAM at 0x200000-0x20FFFF that its header declares as absent.
@@ -287,18 +204,11 @@ constexpr std::array<QuirkEntry, 26> kTable{{
     // reaches switch plane A to the box's own table, scroll it by -11 to the
     // five text rows, jump the scroll to the MORE/QUIT row, and switch back.
     //
-    // Under the default rule the frame gets a 113th interrupt at the start of
-    // vblank, which waits behind the V-interrupt and is taken at line 254 - so
-    // every split of the next frame ran one interrupt (two lines) early, and
-    // the jump to the MORE row came down on line 119, through the middle of the
-    // fifth text row ("EYES STARING FROM HIS" lost its lower half). Drawing at
-    // the end of the line also let that scroll write land on the line it was
-    // written in on some frames and the next on others - the flashing. Both
-    // switches are needed: with either alone the fifth row still loses its
-    // bottom line. With both the box is drawn whole and holds still, the MORE
-    // row keeps its bottom line, and the stray line of box colour above the
-    // top border is gone. The US dump carries the same serial and engine.
-    {"GMT16404600", GameQuirks{.hint_count_active_only = true, .render_at_hblank = true}},
+    // Drawing at the end of the line let that scroll write land on the line it
+    // was written in on some frames and the next on others - the flashing, and
+    // a fifth text row without its bottom line. The US dump carries the same
+    // serial and engine.
+    {"GMT16404600", GameQuirks{.render_at_hblank = true}},
 }};
 
 // EUROPEAN CARTRIDGES THAT REFUSE A 60Hz CONSOLE (issue #12). Each header lists

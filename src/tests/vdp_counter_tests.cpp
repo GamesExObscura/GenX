@@ -11,6 +11,7 @@
 #include "mercury/genesis/vdp.hpp"
 
 #include <cstdio>
+#include <vector>
 
 namespace {
 
@@ -68,30 +69,70 @@ int main() {
         check_value(vdp.read_hv_counter() >> 8, at_hblank ? 0x00 : 0xFF, "...and in the last line of the frame");
     }
 
-    // 3 Ninjas Kick Back needs two H-interrupts a frame. Register 10 holds 13;
-    // the handler of the first writes 255, too late to change the second.
-    for (const bool on_reload : {false, true}) {
+    // THE LINE COUNTER COUNTS AS EACH OF LINES 0 TO 224 BEGINS, AND RELOADS IN
+    // THE INSTANT IT RAISES. A value the handler writes to register 10 is
+    // therefore for the interrupt after the next. The V-interrupt handler
+    // writes `first` to register 10, every H-interrupt handler `then`.
+    const auto h_interrupts = [](std::uint8_t first, std::uint8_t then) {
         using mercury::genesis::Vdp;
         Vdp vdp;
         vdp.reset();
-        vdp.set_hint_raise_on_reload(on_reload);
         vdp.write_control(0x8014);  // H-interrupt enabled
         vdp.write_control(0x8104);
-        vdp.write_control(0x8A0D);
-        unsigned taken = 0;
-        for (int line = 0; line < 262 + 200; ++line) {
-            vdp.advance_cycles(Vdp::kM68kCyclesPerLine);
-            if (line < 262) {
-                vdp.acknowledge_horizontal_interrupt();  // settle into a frame
-                continue;
-            }
+        std::vector<unsigned> lines;
+        for (int line = 1; line < 262 * 2; ++line) {
+            vdp.advance_cycles(Vdp::kM68kCyclesPerLine);  // into line % 262
             if (vdp.horizontal_interrupt_pending()) {
-                ++taken;
                 vdp.acknowledge_horizontal_interrupt();
-                vdp.write_control(0x8AFF);
+                vdp.write_control(static_cast<std::uint16_t>(0x8A00 | then));
+                if (line >= 262) lines.push_back(vdp.read_hv_counter() >> 8);
             }
+            if (line % 262 == 225) vdp.write_control(static_cast<std::uint16_t>(0x8A00 | first));
         }
-        check_value(taken, on_reload ? 2 : 1, on_reload ? "H-interrupts a frame, raised on the reload" : "H-interrupts a frame, by default");
+        return lines;
+    };
+    {
+        // Marvel Land: 32, then 133. Its handler looks for line $20 to write
+        // the 133 and for line $C7 to recolour the status bar.
+        const auto lines = h_interrupts(32, 133);
+        check_value(static_cast<unsigned>(lines.size()), 3, "Marvel Land: H-interrupts a frame");
+        check_value(lines.size() > 0 ? lines[0] : 0, 0x20, "...the first on line 32");
+        check_value(lines.size() > 1 ? lines[1] : 0, 0x41, "...the second still 33 lines on");
+        check_value(lines.size() > 2 ? lines[2] : 0, 0xC7, "...the third on the status bar");
+        // 3 Ninjas Kick Back writes 255 from the first and needs a second.
+        check_value(static_cast<unsigned>(h_interrupts(13, 255).size()), 2, "3 Ninjas Kick Back: H-interrupts a frame");
+        // Every line, from line 0; and every other line, which must not leave
+        // one over at the start of the vertical blank (Addams Family Values).
+        const auto all = h_interrupts(0, 0);
+        check_value(all.empty() ? 0xFF : all[0], 0x00, "register 10 at 0: the first on line 0");
+        check_value(static_cast<unsigned>(all.size()), 225, "...and one for every line to 224");
+        const auto other = h_interrupts(1, 1);
+        check_value(static_cast<unsigned>(other.size()), 112, "register 10 at 1: one for every other line");
+        check_value(other.empty() ? 0 : other.back(), 0xDF, "...the last on line 223");
+    }
+
+    // A LINE'S WHOLE-SCREEN SCROLL IS TAKEN AS IT BEGINS, before the handler of
+    // that line's interrupt: OutRun's road and Contra - Hard Corps' title write
+    // it on every line, each time for the line after.
+    {
+        using mercury::genesis::Vdp;
+        Vdp vdp;
+        vdp.reset();
+        vdp.write_control(0x8104);  // mode 5
+        vdp.write_control(0x8D30);  // horizontal scroll table at $C000
+        vdp.write_control(0x8B00);  // whole-screen scroll, both ways
+        vdp.write_control(0x8F02);
+        const auto set_scroll = [&vdp](std::uint16_t value) {
+            vdp.write_control(0x4000);
+            vdp.write_control(0x0003);
+            vdp.write_data(value);
+        };
+        set_scroll(0x111);
+        vdp.advance_cycles(10 * Vdp::kM68kCyclesPerLine + 4);  // line 10 has begun
+        set_scroll(0x222);
+        vdp.advance_cycles(2 * Vdp::kM68kCyclesPerLine);
+        check_value(vdp.line_records()[10].hscroll_a, 0x111, "a scroll written in line 10 leaves line 10 alone");
+        check_value(vdp.line_records()[11].hscroll_a, 0x222, "...and moves line 11");
     }
 
     // THE HORIZONTAL SCROLL MODE IS TAKEN WHEN THE LINE BEGINS. Toy Story

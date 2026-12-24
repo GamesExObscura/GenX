@@ -39,33 +39,6 @@ struct GameQuirks {
     std::uint32_t sram_start = 0;
     std::uint32_t sram_end = 0;
 
-    // Raise the H-interrupt on the line the counter reloads, rather than on the
-    // line before. Both give the same interval, but the reload-line form uses
-    // the register value from BEFORE the handler ran, so a handler that
-    // reprograms the interval gets one extra interrupt at the old spacing.
-    // Time Killers needs that extra interrupt; Lemmings 2 breaks on it, because
-    // it runs with V-int disabled and nothing resets its raster chain, so the
-    // extra interrupt walks the chain one stage too far. Per-game until the
-    // real difference from the reference implementations is found.
-    bool hint_raise_on_reload = false;
-
-    // Writing register 10 restarts the countdown instead of only supplying the
-    // next reload value. A handler that blanks the display, sets a short
-    // interval and expects the matching un-blank one interval later gets it;
-    // without this the short interval does not apply until the interval after
-    // next and the blank lasts six times as long as the game intended.
-    bool hint_reload_on_write = false;
-
-    // Keep the line counter running through vblank rather than holding it
-    // reloaded outside the active display. This is NOT what the hardware
-    // reference says, and it is here for one game: Lemmings 2 free-runs a
-    // six-stage raster chain with V-int disabled and re-phases it only 13 times
-    // in 1500 frames, so the chain has to consume a whole number of interrupts
-    // per frame or it walks down the screen. Under the documented rule it gets
-    // 4.9 and drifts; running the counter through vblank gives it the six it
-    // was written for. Never apply this library-wide.
-    bool hint_run_in_vblank = false;
-
     // Do not display the first and last eight visible lines; show the backdrop
     // there instead.
     //
@@ -107,15 +80,6 @@ struct GameQuirks {
     // blank exists to speed a transfer, so ignoring it mid-picture costs the
     // game nothing it can observe.
     bool ignore_midscreen_blank = false;
-
-    // Run the line counter on lines 0..223 only, not 0..224 (issue #36). The
-    // default also counts the first blanked line, which hands a frame an extra
-    // H-interrupt at the very start of vblank whenever the interval lands
-    // there - with register 10 at 1, that is every frame. Genesis Plus GX
-    // counts it this way (MERCURY_HINT_ACTIVE_EXCL=1 is the same rule for every
-    // game). Library-wide it changed 37 of 694 games in the 2026-11-21 sweep,
-    // so it is per game until each of those has been looked at.
-    bool hint_count_active_only = false;
 
     // Step the V counter where the VDP does, as the horizontal blank begins
     // (H counter $A5 in 40-cell mode, $85 in 32-cell), instead of at the end

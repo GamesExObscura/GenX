@@ -148,28 +148,26 @@ int main() {
         std::filesystem::remove(path);
     }
 
-    // Addams Family Values (issue #36): its text boxes need the line counter
-    // stopped at the last active line and the hblank draw timing. Both are
-    // applied at load, and only to it.
+    // Addams Family Values (issue #36): its text boxes need the hblank draw
+    // timing, applied at load, and only to it.
     {
         const auto q = mercury::genesis::quirks_for(header("GM T-164046-00", 0x0000));
-        check(q.hint_count_active_only && q.render_at_hblank, "Addams Family Values: both raster switches listed");
+        check(q.render_at_hblank, "Addams Family Values: the draw timing is listed");
         const auto other = mercury::genesis::quirks_for(header("GM T-00000-00", 0x0000));
-        check(!other.hint_count_active_only && !other.render_at_hblank, "...and no other cartridge gets them");
+        check(!other.render_at_hblank, "...and no other cartridge gets it");
     }
     {
         Genesis machine;
         const auto path = write_rom("genx_quirk_addams.md", "GM T-164046-00", "E");
         const bool loaded = machine.load_rom(path).loaded;
-        check(loaded && machine.vdp().hint_count_active_only() && machine.vdp().hblank_timing(),
-              "load_rom: Addams Family Values runs with both switches on");
+        check(loaded && machine.vdp().hblank_timing(), "load_rom: Addams Family Values runs with it on");
         std::filesystem::remove(path);
     }
     {
         Genesis machine;
         const auto path = write_rom("genx_quirk_plain.md", "GM T-00000-00", "E");
         const bool loaded = machine.load_rom(path).loaded;
-        check(loaded && !machine.vdp().hint_count_active_only() && !machine.vdp().hblank_timing(),
+        check(loaded && !machine.vdp().hblank_timing(),
               "load_rom: an unlisted cartridge keeps the default timing");
         std::filesystem::remove(path);
     }

@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.2.0 (unreleased)
+## v1.2.0 (2026-12-24)
 
 ### Added
 
@@ -54,9 +54,7 @@
   written to it, and the game uses it to set the stage number when it
   starts up; with no chip the stage number came out as -1, and the game
   read the wrong level data. GenX now has that chip for this cartridge, and
-  the game plays normally. Save states now carry the chip's contents (save
-  state version 13; older states still load), so netplay needs both sides
-  on this version.
+  the game plays normally.
 - **The King of Fighters '99 (Taiwan)** (issue #69): a black screen from
   power-on. The cartridge checks one of its own chips before the game
   starts; GenX did not answer, so the game showed an error for a moment and
@@ -173,6 +171,12 @@
   - Save states from earlier versions still load in the games with the larger
     chips. Those versions didn't know the chip, so the save in it stays as it
     is.
+
+### Changed
+
+- **Save states are version 14**, which adds Squirrel King's chip and what is
+  waiting to be written to the video memory. Older states still load. Netplay
+  needs both players on this version.
 
 ## v1.1.9 (2026-12-20)
 

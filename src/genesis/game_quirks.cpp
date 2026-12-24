@@ -38,7 +38,7 @@ struct QuirkEntry {
 // El. Viento looked like it needed charge_ea_time - it sat on a flat 2-colour
 // screen without it - but it was only waiting for a button press, and once the
 // test harness pressed one it reached 63.9% coverage either way.
-constexpr std::array<QuirkEntry, 19> kTable{{
+constexpr std::array<QuirkEntry, 26> kTable{{
     // NBA Live 98 (USA), serial "GM T-172186-00". Its header declares no
     // battery RAM - the SRAM tag is two spaces - but the game saves rosters and
     // settings. Without a window mapped it reads its save area as open bus and
@@ -212,6 +212,21 @@ constexpr std::array<QuirkEntry, 19> kTable{{
     {"GMACLD01300", GameQuirks{.force_sram = true,
                                .sram_start = 0x200000, .sram_end = 0x20FFFF}},
     {"GMACLD00700", GameQuirks{.force_sram = true,
+                               .sram_start = 0x200000, .sram_end = 0x20FFFF}},
+    // Starflight (USA, Europe), found by playing it: two saved games of two
+    // blocks each, at $200001, $201001, $202001 and $203001 ($037C70, $037CC6).
+    {"GMT5021601", GameQuirks{.force_sram = true,
+                              .sram_start = 0x200000, .sram_end = 0x20FFFF}},
+
+    // Two whose header declares save RAM, but less of it than the game uses.
+    // Barkley Shut Up and Jam 2 (USA) declares $200001-$200FFF and only ever
+    // goes to $230001-$230FFF ($009F10): its board looks at no address line
+    // between the two, so the same RAM answers. sram_offset keeps the low 16.
+    {"GMT11918600", GameQuirks{.force_sram = true,
+                               .sram_start = 0x200000, .sram_end = 0x23FFFF}},
+    // Jack Nicklaus' Power Challenge Golf (USA, Europe) declares 1KB, up to
+    // $2007FF, and writes 1998 bytes, up to $200F9B ($00276A).
+    {"GMT11901600", GameQuirks{.force_sram = true,
                                .sram_start = 0x200000, .sram_end = 0x20FFFF}},
 
     // Pac-Man 2 - The New Adventures (USA), serial "GM T-14126-00" (issue #33).

@@ -257,6 +257,20 @@ void Cartridge::parse_header() noexcept {
         header_.has_sram = true;
         header_.sram_start = read_be32(rom_, kHeaderOffset + 0xB4);
         header_.sram_end = read_be32(rom_, kHeaderOffset + 0xB8);
+    } else if (constexpr std::size_t kLockOn = 0x200000;
+               header_.serial.find("MK-1563") != std::string::npos &&
+               rom_.size() >= kLockOn + kHeaderOffset + 0x100 &&
+               rom_[kLockOn + kHeaderOffset + 0xB0] == 'R' &&
+               rom_[kLockOn + kHeaderOffset + 0xB1] == 'A') {
+        // Sonic & Knuckles with another cartridge on top of it. The save memory
+        // is the other cartridge's, so its header is the one that declares it:
+        // Sonic 3 & Knuckles saves into Sonic 3. It lies over that cartridge's
+        // own ROM, header included, which Sonic & Knuckles reads to see what it
+        // has been given - so it is out of the way until $A130F1 asks for it.
+        header_.has_sram = true;
+        header_.sram_starts_off = true;
+        header_.sram_start = read_be32(rom_, kLockOn + kHeaderOffset + 0xB4);
+        header_.sram_end = read_be32(rom_, kLockOn + kHeaderOffset + 0xB8);
     }
     header_.region = trimmed(rom_, kHeaderOffset + 0xF0, 3);
 }

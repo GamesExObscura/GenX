@@ -376,7 +376,7 @@ void Genesis::reset_internal(bool power_on) noexcept {
     } else {
         multicart_game_ = static_cast<std::uint8_t>((multicart_game_ + 1) % multicart_count_);
     }
-    sram_enabled_ = cartridge_.header().has_sram;
+    sram_enabled_ = cartridge_.header().has_sram && !cartridge_.header().sram_starts_off;
     hidden_sram_active_ = false;
     eeprom_.reset();
     // The T-5740's EEPROM is deselected by power-on; the RESET button does
@@ -880,6 +880,8 @@ void Genesis::find_save_chip() noexcept {
         {"T-081276", Wiring::acclaim, Chip::k24c16},   // NFL Quarterback Club
         {"T-81406", Wiring::acclaim, Chip::k24c16},    // NBA Jam TE, Blockbuster II
         {"T-081586", Wiring::acclaim, Chip::k24c16},   // NFL Quarterback Club 96
+        {"T-8104B", Wiring::acclaim, Chip::k24c16},    // NBA Jam TE, 32X
+        {"T-8102B", Wiring::acclaim, Chip::k24c16},    // NFL Quarterback Club, 32X
         {"T-81476", Wiring::acclaim, Chip::k24c65},    // Frank Thomas Baseball
         {"T-81576", Wiring::acclaim, Chip::k24c65},    // College Slam
     };

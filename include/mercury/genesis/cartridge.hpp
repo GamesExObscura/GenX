@@ -30,6 +30,8 @@ struct RomHeader {
     std::uint32_t ram_start = 0;
     std::uint32_t ram_end = 0;
     bool has_sram = false;
+    // The game has to switch it on through $A130F1 before it is there.
+    bool sram_starts_off = false;
     std::uint32_t sram_start = 0;
     std::uint32_t sram_end = 0;
     std::uint16_t checksum = 0;

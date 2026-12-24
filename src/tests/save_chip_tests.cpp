@@ -50,6 +50,29 @@ bool load(Genesis& machine, const char* serial, bool declares_ram = false) {
     return loaded;
 }
 
+// Sonic & Knuckles with another cartridge plugged into the top of it.
+bool load_locked_on(Genesis& machine, const char* serial) {
+    std::vector<std::uint8_t> rom(0x400000, 0x00);
+    rom[1] = 0xFF;
+    rom[2] = 0xFF;
+    rom[6] = 0x03;
+    rom[0x300] = 0x60;
+    rom[0x301] = 0xFE;
+    std::memcpy(&rom[0x100], "SEGA GENESIS", 12);
+    std::memcpy(&rom[0x180], serial, std::strlen(serial));
+    static constexpr std::uint8_t kRam[12] = {'R', 'A', 0xF8, 0x20, 0x00, 0x20, 0x00, 0x01, 0x00, 0x20, 0x03, 0xFF};
+    std::memcpy(&rom[0x2001B0], kRam, sizeof(kRam));
+    rom[0x200011] = 0x5C;
+    const auto path = std::filesystem::temp_directory_path() / "genx_lock_on_test.md";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(rom.data()), static_cast<std::streamsize>(rom.size()));
+    }
+    const bool loaded = machine.load_rom(path).loaded;
+    std::filesystem::remove(path);
+    return loaded;
+}
+
 // How a game on each board moves the two lines and looks at the data line.
 enum class Board { sega, ea, nba_jam, acclaim };
 // How it says an address.
@@ -214,6 +237,21 @@ int main() {
         load(machine, "GM T-50286 -00");
         machine.write8(0x200005, 0x12);
         check(machine.read8(0x200005) == 0x12, "Buck Rogers has the memory its header leaves out");
+    }
+
+    {
+        Genesis machine;
+        load_locked_on(machine, "GM MK-1563 -00");
+        check(machine.read8(0x200011) == 0x5C, "Sonic 3 & Knuckles: the top cartridge's ROM can be read");
+        machine.write8(0xA130F1, 0x01);
+        machine.write8(0x200011, 0x77);
+        check(machine.read8(0x200011) == 0x77, "...and its save memory is there once it is asked for");
+        machine.write8(0xA130F1, 0x00);
+        check(machine.read8(0x200011) == 0x5C, "...and out of the way again after");
+        load_locked_on(machine, "GM T-111111-00");
+        machine.write8(0xA130F1, 0x01);
+        machine.write8(0x200011, 0x77);
+        check(machine.read8(0x200011) == 0x5C, "...which no other 4MB cartridge gets");
     }
 
     std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");

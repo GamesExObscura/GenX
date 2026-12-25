@@ -108,6 +108,10 @@ class Adapter {
     // $20004020 upward. One storage, two windows - that is the point of them.
     [[nodiscard]] std::uint16_t comm_read(int index) const noexcept;
     void comm_write(int index, std::uint16_t value) noexcept;
+    // Whether the 68000 has looked at the first message (ports 0 and 1, where
+    // the master puts "M_OK") since expect_message_read.
+    void expect_message_read() noexcept { m68k_read_message_ = false; }
+    [[nodiscard]] bool message_read() const noexcept { return m68k_read_message_; }
 
     // ---- The SH-2 side of the register page, at offset 0 to $3F of $4000.
     //
@@ -303,6 +307,9 @@ class Adapter {
         // middle of a DREQ transfer resumes it with the data it was carrying.
         ar(dreq_fifo_);
         ar(dreq_fifo_count_);
+        if constexpr (Archive::loading()) {
+            m68k_read_message_ = false;  // see ThirtyTwoX::hold_disc_program
+        }
     }
     // Genesis state version 8 appends bit 8 of $A1511A.
     template <typename Archive>
@@ -340,6 +347,8 @@ class Adapter {
     bool cartridge_present_ = true;
     Pwm pwm_{};
     bool hint_during_vblank_ = false;
+    // Mutable because looking is what READING the port does.
+    mutable bool m68k_read_message_ = false;
 };
 
 }  // namespace mercury::thirtytwox

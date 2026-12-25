@@ -1059,6 +1059,69 @@ void test_the_player_can_unplug_the_32x_from_a_disc() {
     fs::remove_all(folder, ignored);
 }
 
+// Issue #82. A boot ROM in miniature: the master says "M_OK" and jumps to a
+// program in SDRAM, whose first act is to put something else in that port. The
+// 68000 may be busy elsewhere when that happens, and has to find the message.
+void test_a_disc_program_waits_for_its_message_to_be_read() {
+    std::printf("a disc's program does not overwrite \"M_OK\" before the 68000 has read it\n");
+    namespace fs = std::filesystem;
+    using mercury::thirtytwox::Adapter;
+    std::error_code ignored;
+    const auto folder = fs::temp_directory_path(ignored) / "genx_disc_start_test";
+    fs::remove_all(folder, ignored);
+    fs::create_directories(folder, ignored);
+    const auto write = [](const fs::path& at, std::size_t size, std::vector<std::uint16_t> words) {
+        words.resize(size / 2, 0x0009);
+        std::ofstream out(at, std::ios::binary);
+        for (const auto word : words) {
+            out.put(static_cast<char>(word >> 8));
+            out.put(static_cast<char>(word));
+        }
+    };
+    write(folder / "page", 0x100, {});
+    write(folder / "master", 0x800,
+          {0x0000, 0x0010, 0x0604, 0x0000, 0, 0, 0, 0,  // starts at $10
+           0xD002, 0xD103, 0x2102,                      // the message to the port
+           0xD203, 0x422B, 0x0009,                      // and to the program
+           0x4D5F, 0x4F4B, 0x2000, 0x4020, 0x0600, 0x1000});
+    write(folder / "slave", 0x400, {0x0000, 0x0010, 0x0604, 0x0000, 0, 0, 0, 0, 0xAFFE, 0x0009});
+
+    const auto start = [&] {
+        auto unit = std::make_unique<mercury::thirtytwox::ThirtyTwoX>();
+        unit->set_bios_folder(folder);
+        check(unit->attach_bios({}), "the boot ROMs load");
+        const std::uint16_t program[] = {0xD002, 0xD103, 0x2102, 0xAFFE, 0x0009, 0x0009,
+                                         0xC0DE, 0x1234, 0x2000, 0x4020};
+        for (std::uint32_t i = 0; i < std::size(program); ++i) {
+            unit->bus().write16(0x06001000 + i * 2, program[i]);
+        }
+        unit->adapter().write16(Adapter::kControl, Adapter::kAden | Adapter::kNotRes);
+        return unit;
+    };
+
+    auto unit = start();
+    for (int i = 0; i < 200; ++i) unit->run(500);
+    check_eq(unit->adapter().comm_read(0), 0x4D5Fu, "68 lines later the message still stands");
+    check_eq(unit->adapter().read16(0xA15120), 0x4D5Fu, "the 68000 reads it");
+    unit->run(500);
+    unit->run(500);
+    check_eq(unit->adapter().comm_read(0), 0xC0DEu, "and the program goes on");
+
+    unit = start();
+    for (int i = 0; i < 800; ++i) unit->run(500);
+    check_eq(unit->adapter().comm_read(0), 0xC0DEu, "a 68000 that never looks holds it a frame, not for ever");
+
+    unit = start();
+    int slices = 0;
+    while (slices < 100 && unit->adapter().comm_read(0) != 0xC0DE) {
+        unit->run(50);
+        static_cast<void>(unit->adapter().read16(0xA15120));
+        ++slices;
+    }
+    check(slices <= 4, "a 68000 that is already asking costs it nothing to speak of");
+    fs::remove_all(folder, ignored);
+}
+
 void test_a_cartridge_always_has_the_32x() {
     std::printf("the Sega CD switch never touches a cartridge\n");
     auto machine = std::make_unique<mercury::genesis::Genesis>();
@@ -1114,6 +1177,7 @@ int main() {
     test_the_configured_folder_is_searched_first();
     test_a_disc_with_no_32x_bios_finds_no_32x();
     test_the_player_can_unplug_the_32x_from_a_disc();
+    test_a_disc_program_waits_for_its_message_to_be_read();
     test_a_cartridge_always_has_the_32x();
 
     std::printf("\n%d checks, %d failed\n", g_checks, g_failures);

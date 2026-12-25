@@ -62,7 +62,11 @@ std::uint16_t Adapter::read16(std::uint32_t address) const noexcept {
     // absolute addresses is what makes that fold free.
     const std::uint32_t even = address & kRegisterSelect;
     if (even >= (kCommFirst & kRegisterSelect) && even <= (kCommLast & kRegisterSelect)) {
-        return comm_[(even - (kCommFirst & kRegisterSelect)) / 2];
+        const std::uint32_t port = (even - (kCommFirst & kRegisterSelect)) / 2;
+        if (port < 2) {
+            m68k_read_message_ = true;
+        }
+        return comm_[port];
     }
     if (even >= (kPwmFirst & kRegisterSelect)) {
         return pwm_.read16(even - (kPwmFirst & kRegisterSelect));

@@ -605,6 +605,7 @@ void ThirtyTwoX::run_boot_stub() noexcept {
         // their own boot ROMs, and the firmware does the copy, the registers
         // and the ready handshake itself - which is the whole point of
         // having it.
+        master_delay_ = 0;
         return;
     }
     if (!startup_.valid || rom_ == nullptr) {
@@ -730,6 +731,18 @@ void ThirtyTwoX::trace_start(int which, bool executed, std::uint32_t pc,
                  static_cast<unsigned long long>(trace_clock_ + position), startup_.size);
 }
 
+void ThirtyTwoX::hold_disc_program() noexcept {
+    // The master has just run an instruction of the boot ROM. Is it leaving?
+    if ((master_.registers().pc & 0x07FFFFFFu) < Bus::kBootRomSize ||
+        adapter_.comm_read(kMasterOkPort) != kMasterOkLow ||
+        adapter_.comm_read(kMasterOkPort + 1) != kOkHigh) {
+        return;
+    }
+    adapter_.expect_message_read();
+    master_.set_halted(true);
+    master_delay_ = kLongestHold;
+}
+
 std::uint32_t ThirtyTwoX::run(std::uint32_t cycles) noexcept {
     if (!adapter_.enabled()) {
         // Inert. Not merely idle - this is the path every Mega Drive game
@@ -811,7 +824,17 @@ std::uint32_t ThirtyTwoX::run(std::uint32_t cycles) noexcept {
     };
 
     // The startup handshake, resolved before any instruction runs this slice.
-    if (master_delay_ > 0) {
+    if (bios_loaded_) {
+        if (master_delay_ > 0) {
+            // A disc's program, held by hold_disc_program.
+            master_delay_ = master_delay_ > cycles && !adapter_.message_read()
+                                ? master_delay_ - cycles
+                                : 0;
+            if (master_delay_ == 0) {
+                master_.set_halted(false);
+            }
+        }
+    } else if (master_delay_ > 0) {
         // The sum is handed over when the adding up is done, before the copy.
         const std::uint32_t before = master_delay_;
         master_delay_ = master_delay_ > cycles ? master_delay_ - cycles : 0;
@@ -848,12 +871,16 @@ std::uint32_t ThirtyTwoX::run(std::uint32_t cycles) noexcept {
     std::uint32_t master_position = 0;
     std::uint32_t slave_position = 0;
     std::uint32_t audio_paid = 0;
+    const bool disc_start = bios_loaded_ && !startup_.valid;
     while (master_position < cycles || slave_position < cycles) {
         if (master_position <= slave_position) {
             bus_.set_active_sh2(0);
             offer(master_, 0);
             auto m = master_.step();
             m.cycles += peripherals_[0].take_refill_cycles();
+            if (disc_start && (m.pc_before & 0x07FFFFFFu) < Bus::kBootRomSize) {
+                hold_disc_program();
+            }
             if (kStartTrace) {
                 trace_start(0, m.executed && master_delay_ == 0, m.pc_before, master_position);
             }

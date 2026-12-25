@@ -368,6 +368,23 @@ class ThirtyTwoX {
     // then publishes "S_OK" into port 2 and jumps to its own entry point.
     std::uint32_t master_delay_ = 0;
     bool slave_waiting_ = false;
+    // A DISC'S SHARE OF THAT RACE (issue #82). With a Sega CD 32X disc the
+    // real boot ROM runs, says "M_OK" and jumps to the program the 68000 put
+    // in the frame buffer. The program adds up its memory and posts the sum in
+    // the SAME port, and the 68000 has to see both, in turn. Corpse Killer
+    // with a Menacer in port 2 reads the gun in its frame interrupt, which
+    // keeps the 68000 away for 34 lines; the firmware always takes the same
+    // time, so "M_OK" went up as that began, and the sum - ready 17 lines
+    // later here, where every memory is as fast as the cache - was over it
+    // before the 68000 looked again. Both sides then waited for ever, on a
+    // black screen, every time.
+    //
+    // So the program waits at its first instruction until the 68000 has read
+    // the port, and no longer than kLongestHold. A 68000 that is polling reads
+    // it at once. While this lasts the master is halted and master_delay_ is
+    // what is left of the time; with the real firmware nothing else uses it.
+    static constexpr std::uint32_t kLongestHold = 384'000;  // about a frame
+    void hold_disc_program() noexcept;
     [[nodiscard]] std::uint32_t startup_delay() const noexcept;
     [[nodiscard]] std::uint32_t startup_copy_cycles() const noexcept;
     void publish_checksum() noexcept;

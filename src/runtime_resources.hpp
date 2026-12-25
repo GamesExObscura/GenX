@@ -200,6 +200,7 @@
 // same thing with a control that is already there.
 #define IDC_GG_USE_HERE 611
 #define IDC_GG_ONLY_THIS 613
+#define IDC_GG_IMPORT 614
 
 // Configure is a tabbed dialog: a frame holding a tab control, with one child
 // dialog per page. Child dialogs rather than one flat template so each page's

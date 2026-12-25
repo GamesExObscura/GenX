@@ -4,6 +4,7 @@
 #include "mercury/core/save_state.hpp"
 #include <algorithm>
 
+#include <cctype>
 #include <cstdlib>
 #include <sstream>
 #include <string_view>
@@ -218,6 +219,29 @@ constexpr std::array<MenuMulticart, 2> kMenuMulticarts{{
     // games: Sunset Riders, Rambo III and the racer appear again under other
     // names, which start them at later stages.
     {0xDB77, 0xFC4D, 0x200000},
+}};
+
+// How each Menacer game turns the gun's counter readings into a position on
+// the screen (ControllerPort::GunAlignment), by the title in its header.
+// Measured: thirteen aims across and six down from one moment in play, with the
+// position read back from the game's memory.
+struct MenacerGame {
+    std::string_view title;
+    ControllerPort::GunAlignment alignment;  // start, step, lines, jump
+};
+constexpr std::array<MenacerGame, 7> kMenacerGames{{
+    {"MENACER", {186, 2255, 0, 0}},
+    {"T2 ; THE ARCADE GAME", {296, 2229, -8, 0}},
+    // Issue #83. The whole right-hand strip past pixel 262 reads as "not on the
+    // screen": the game's own table is cut short there, and its calibration
+    // screen does not change that.
+    {"CORPSE KILLER", {146, 2250, -8, 0}},
+    {"CRIME PATROL", {132, 2133, 0, 0}},
+    {"MAD DOG II", {148, 2130, 19, 0}},
+    // The one that runs 256 wide, where the counter's blanking jump comes
+    // inside the picture.
+    {"MAD DOG MCCREE", {96, 2000, 0, 10}},
+    {"WHO SHOT JOHNNY ROCK", {114, 2000, 29, 0}},
 }};
 
 // The 32X's SH-2s run at 23.01MHz against the 68000's 7.67MHz, which is three
@@ -539,6 +563,7 @@ Genesis::LoadResult Genesis::load_cd(const std::filesystem::path& disc,
         result.message = error;
         return result;
     }
+    cheat_watches_.clear();
     // No cartridge: the CD unit answers the whole bottom of the map. Taking
     // the cartridge out rather than merely shadowing it keeps the 32X, the
     // SVP and the battery code from finding a stale one.
@@ -546,6 +571,7 @@ Genesis::LoadResult Genesis::load_cd(const std::filesystem::path& disc,
     cd_mode_ = true;
     wants_catalyst_ = false;
     team_player_port_ = team_player_port_of(segacd_->disc().header());
+    recognise_gun_game();
     save_chip_wiring_ = SaveChipWiring::unknown;
     eeprom_.insert(SerialEeprom::Chip::k24c02);
     cd_attached_ = false;
@@ -717,6 +743,7 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
         result.message = error;
         return result;
     }
+    cheat_watches_.clear();
     // A cartridge takes the CD unit out of the picture again, and with it
     // the Sega CD's console region: cartridges run on an overseas console.
     // A disc under the previous cartridge goes too (attach_cd puts one back),
@@ -753,6 +780,7 @@ Genesis::LoadResult Genesis::load_rom(const std::filesystem::path& path) {
                               .find(kHello) != std::string_view::npos;
     }
     team_player_port_ = team_player_port_of(cartridge_.rom());
+    recognise_gun_game();
     find_save_chip();
     // The SF-004 board, by the product code in the header.
     sf004_board_ = cartridge_.header().serial.find("SF-004") != std::string::npos;
@@ -989,6 +1017,27 @@ std::uint32_t Genesis::map_rom(std::uint32_t address) const noexcept {
 //   Jeopardy! on Sega CD says 4 and no J. It reads both ports as plain pads,
 //     and whoever's port has the adapter in it cannot play.
 // And Gauntlet IV has it without saying so.
+void Genesis::recognise_gun_game() {
+    std::string title;
+    if (cd_mode_) {
+        title = segacd_->disc().title();
+    } else {
+        title = cartridge_.header().overseas_title + " " + cartridge_.header().domestic_title;
+    }
+    std::transform(title.begin(), title.end(), title.begin(), [](unsigned char c) {
+        return static_cast<char>(std::toupper(c));
+    });
+    ControllerPort::GunAlignment alignment{};
+    for (const auto& game : kMenacerGames) {
+        if (title.find(game.title) != std::string::npos) {
+            alignment = game.alignment;
+            break;
+        }
+    }
+    port1_.set_menacer_alignment(alignment);
+    port2_.set_menacer_alignment(alignment);
+}
+
 int Genesis::team_player_port_of(const std::vector<std::uint8_t>& image) noexcept {
     if (image.size() < 0x200) {
         return 0;
@@ -1315,6 +1364,9 @@ std::uint16_t Genesis::read16(std::uint32_t address) noexcept {
     }
     if (address >= kWorkRamBase) {
         const auto offset = address & 0xFFFE;
+        if (!cheat_watches_.empty()) {
+            note_cheat_read(offset, true);
+        }
         return static_cast<std::uint16_t>((work_ram_[offset & 0xFFFF] << 8) |
                                           work_ram_[(offset + 1) & 0xFFFF]);
     }
@@ -1753,6 +1805,9 @@ std::uint8_t Genesis::read8(std::uint32_t address) noexcept {
         return static_cast<std::uint8_t>((address & 1) ? (word & 0xFF) : (word >> 8));
     }
     if (address >= kWorkRamBase) {
+        if (!cheat_watches_.empty()) {
+            note_cheat_read(address, false);
+        }
         return work_ram_[address & 0xFFFF];
     }
     if (address <= kRomEnd) {
@@ -1782,6 +1837,138 @@ std::uint8_t Genesis::read8(std::uint32_t address) noexcept {
     }
     const auto word = read16(address & ~std::uint32_t{1});
     return static_cast<std::uint8_t>((address & 1) ? (word & 0xFF) : (word >> 8));
+}
+
+// --- Action Replay codes into memory (issues #48, #90) -----------------------
+
+namespace {
+
+// AN ODD ADDRESS IS ONE BYTE. The 68000 cannot write a word to one, and the
+// published codes that name one mean the byte that is there: Popful Mail's
+// "FFEBA5:0000 + FFEBA7:0000" stops two timers, and writing words at $FFEBA4
+// and $FFEBA6 instead would also clear the two bytes in front of them, which
+// no part of the code asks for. With more than a byte in the value it can only
+// mean the word the odd address is in (Sonic's "FFF761:6411").
+struct CheatTarget {
+    std::uint32_t address;
+    bool word;
+};
+
+CheatTarget cheat_target(std::uint32_t address, std::uint16_t value, bool word) noexcept {
+    address &= 0xFFFFFF;
+    if (word && (address & 1u) != 0) {
+        if (value <= 0xFF) {
+            return {address, false};
+        }
+        return {address & ~std::uint32_t{1}, true};
+    }
+    return {address, word};
+}
+
+}  // namespace
+
+Genesis::CheatWatch* Genesis::cheat_watch(std::uint32_t address) noexcept {
+    for (auto& watch : cheat_watches_) {
+        if (watch.address == (address & 0xFFFE)) {
+            return &watch;
+        }
+    }
+    return nullptr;
+}
+
+void Genesis::CheatWatch::settle() noexcept {
+    const auto rare = [this](std::uint32_t count) {
+        return static_cast<std::uint64_t>(count) * 16 < firsts;
+    };
+    if (firsts < 2 || !rare(words)) {
+        byte = false;
+    } else if (!byte) {
+        byte = rare(seconds) || first_used || !second_used;
+    }
+}
+
+void Genesis::note_cheat_read(std::uint32_t address, bool word) noexcept {
+    if (auto* watch = cheat_watch(address)) {
+        auto& count = word ? watch->words : (address & 1u) != 0 ? watch->seconds : watch->firsts;
+        if (count != 0xFFFFFFFF) {
+            ++count;
+        }
+    }
+}
+
+bool Genesis::cheat_is_memory(std::uint32_t address) const noexcept {
+    address &= 0xFFFFFF;
+    return address >= 0xE00000 || (cd_mode_ && mercury::segacd::SegaCd::cheat_address(address));
+}
+
+void Genesis::cheat_poke(std::uint32_t address, std::uint16_t value, bool word) noexcept {
+    const auto target = cheat_target(address, value, word);
+    if (!cheat_is_memory(target.address)) {
+        return;
+    }
+    if (target.address >= 0xE00000) {
+        if (!target.word) {
+            write8(target.address, static_cast<std::uint8_t>(value));
+            return;
+        }
+        if (value > 0xFF || !cheat_learning_) {
+            write16(target.address, value);
+            return;
+        }
+        // See CheatWatch.
+        auto* watch = cheat_watch(target.address);
+        if (watch == nullptr) {
+            CheatWatch fresh;
+            fresh.address = static_cast<std::uint16_t>(target.address);
+            cheat_watches_.push_back(fresh);
+            watch = &cheat_watches_.back();
+        }
+        const std::uint8_t first = work_ram_[target.address & 0xFFFF];
+        const std::uint8_t after = work_ram_[(target.address + 1) & 0xFFFF];
+        const auto low = static_cast<std::uint8_t>(value);
+        // What the game put there, and not what this did a frame ago.
+        const bool own_second = !watch->wrote_word || after != low;
+        if (own_second) {
+            watch->after = after;
+        }
+        if (!watch->byte) {
+            watch->first_used = watch->first_used || first != 0;
+            watch->second_used = watch->second_used || (own_second && after != 0);
+        }
+        watch->settle();
+        if (watch->byte) {
+            if (watch->wrote_word && after == low) {
+                write8(target.address + 1, watch->after);
+            }
+            watch->wrote_word = false;
+            write8(target.address, low);
+        } else {
+            watch->wrote_word = true;
+            write16(target.address, value);
+        }
+        return;
+    }
+    if (target.word) {
+        segacd_->cheat_write8(target.address, static_cast<std::uint8_t>(value >> 8));
+        segacd_->cheat_write8(target.address + 1, static_cast<std::uint8_t>(value));
+    } else {
+        segacd_->cheat_write8(target.address, static_cast<std::uint8_t>(value));
+    }
+}
+
+std::uint16_t Genesis::cheat_peek(std::uint32_t address, std::uint16_t value, bool word) noexcept {
+    const auto target = cheat_target(address, value, word);
+    if (!cheat_is_memory(target.address)) {
+        return 0xFFFF;
+    }
+    if (target.address >= 0xE00000) {
+        return target.word ? read16(target.address) : read8(target.address);
+    }
+    if (!target.word) {
+        return segacd_->cheat_read8(target.address);
+    }
+    return static_cast<std::uint16_t>((segacd_->cheat_read8(target.address) << 8) |
+                                      segacd_->cheat_read8(target.address + 1));
 }
 
 void Genesis::write8(std::uint32_t address, std::uint8_t value) noexcept {
@@ -2407,7 +2594,12 @@ void Genesis::service_light_guns() noexcept {
         if (!ControllerPort::is_light_gun(port->kind()) || !port->selected_on_screen()) {
             continue;
         }
-        if (port->selected_aim_y() != line || line >= vdp_.active_scanlines()) {
+        // A game that reads the gun lower than it points (Who Shot Johnny Rock,
+        // 29 lines) would want an answer from below the picture for an aim near
+        // its foot. There is no light there to see: the last line it is.
+        const auto lines = vdp_.active_scanlines();
+        if (port->selected_aim_y() >= lines ||
+            std::min(port->light_gun_line(), lines - 1u) != line) {
             continue;
         }
         saw_beam = true;

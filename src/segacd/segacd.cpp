@@ -391,6 +391,32 @@ std::uint8_t SegaCd::main_read8(std::uint32_t address) noexcept {
     return word_ram_[bank_offset(main_bank(), cell_image_offset(a))];
 }
 
+// Where the main CPU would find $200000-$23FFFF, or would if it held the RAM.
+std::size_t SegaCd::cheat_word_ram_offset(std::uint32_t address) const noexcept {
+    if (!one_meg_mode()) {
+        return address & 0x3FFFF;
+    }
+    if ((address & 0x20000) == 0) {
+        return bank_offset(main_bank(), address & 0x1FFFF);
+    }
+    return bank_offset(main_bank(), cell_image_offset(address));
+}
+
+void SegaCd::cheat_write8(std::uint32_t address, std::uint8_t value) noexcept {
+    if (address < 0x080000) {
+        prg_ram_[address] = value;
+    } else if (cheat_address(address)) {
+        word_ram_[cheat_word_ram_offset(address)] = value;
+    }
+}
+
+std::uint8_t SegaCd::cheat_read8(std::uint32_t address) const noexcept {
+    if (address < 0x080000) {
+        return prg_ram_[address];
+    }
+    return cheat_address(address) ? word_ram_[cheat_word_ram_offset(address)] : 0xFF;
+}
+
 // A MAIN-CPU REGISTER WRITE LANDS AT THE END OF ITS INSTRUCTION.
 //
 // The main CPU runs a whole instruction and the sub CPU is then brought up to

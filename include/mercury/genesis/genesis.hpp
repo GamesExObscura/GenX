@@ -47,6 +47,9 @@ public:
     };
 
     [[nodiscard]] LoadResult load_rom(const std::filesystem::path& path);
+    // Line a Menacer up with the game that is in (kMenacerGames). Loading does
+    // it; whoever puts a disc into a tray that was empty has to ask.
+    void recognise_gun_game();
     // Boot the Sega CD instead of a cartridge: its BIOS at the bottom of the
     // map, and a disc in the drive - or no disc, which boots the BIOS's own
     // CD player and memory manager. See segacd::SegaCd.
@@ -165,6 +168,26 @@ public:
     void write16(std::uint32_t address, std::uint16_t value) noexcept;
     [[nodiscard]] std::uint8_t read8(std::uint32_t address) noexcept;
     void write8(std::uint32_t address, std::uint8_t value) noexcept;
+    // ACTION REPLAY CODES INTO MEMORY, before every frame (issues #48, #90).
+    // Whether an address is memory on the machine as it stands: work RAM
+    // always, and with a disc in, the Sega CD's own. Everything else is the
+    // cartridge, where a code is a ROM patch.
+    [[nodiscard]] bool cheat_is_memory(std::uint32_t address) const noexcept;
+    void cheat_poke(std::uint32_t address, std::uint16_t value, bool word) noexcept;
+    // Forget what the game's reads have shown about its codes (cheat_watches_
+    // below): the list of codes changed, or another game went in.
+    void forget_cheat_watches() noexcept { cheat_watches_.clear(); }
+    // Netplay: two consoles must do the same thing on the same frame, and what
+    // each has seen of the game's reads may differ. Off, a code always means
+    // the word it is written as.
+    void set_cheat_learning(bool on) noexcept {
+        cheat_learning_ = on;
+        if (!on) {
+            cheat_watches_.clear();
+        }
+    }
+    // What the code's address holds now, for the diagnostic log.
+    [[nodiscard]] std::uint16_t cheat_peek(std::uint32_t address, std::uint16_t value, bool word) noexcept;
     // Cartridge offset for the 32X's $880000/$900000 windows, or -1 when the
     // address is not one of them - which is always, while the adapter is off.
     [[nodiscard]] std::int64_t thirtytwox_rom_offset(std::uint32_t address) const noexcept;
@@ -677,6 +700,38 @@ private:
     // and inert unless cd_mode_ is set, which only load_cd does. Every bus
     // access pays one boolean test for it.
     std::unique_ptr<mercury::segacd::SegaCd> segacd_;
+    // "FF9416:0009": A WORD, OR THE BYTE AT $FF9416? The Action Replay writes
+    // the word, and that is what most published codes mean. But many were
+    // published by people whose emulator writes a byte when the value fits in
+    // one, and as a word those put 00 where the game keeps its nine lives.
+    // Nothing in the code tells the two apart; the game does. Over 90 such
+    // codes in 25 games, the ones meant as a word are for addresses the game
+    // reads as a word, and the ones meant as a byte are for addresses it
+    // never does. So its reads are counted, and until they show something the
+    // code is the word it is written as.
+    struct CheatWatch {
+        std::uint16_t address = 0;  // in work RAM, even
+        std::uint32_t words = 0;    // reads of the word
+        std::uint32_t firsts = 0;   // reads of the byte at the address
+        std::uint32_t seconds = 0;  // reads of the byte after it
+        // Settled as a byte, until the game reads a word there after all.
+        bool byte = false;
+        // What the game itself had in the two bytes, while the code was still
+        // writing both. Nothing but zero in the first and a number in the
+        // second is a number of two bytes read one at a time (Skitchin's
+        // clock): that is what the word is for.
+        bool first_used = false;
+        bool second_used = false;
+        bool wrote_word = false;
+        // The byte after, as the game last had it, for when it turns out the
+        // code should never have touched it.
+        std::uint8_t after = 0;
+        void settle() noexcept;
+    };
+    std::vector<CheatWatch> cheat_watches_{};
+    bool cheat_learning_ = true;
+    void note_cheat_read(std::uint32_t address, bool word) noexcept;
+    [[nodiscard]] CheatWatch* cheat_watch(std::uint32_t address) noexcept;
     bool cd_mode_ = false;
     // Mode 1 - see attach_cd. Not in save states: a state is only accepted by
     // a machine with the same disc in (state_media/kMediaCd and the disc id).

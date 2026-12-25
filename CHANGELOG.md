@@ -1,5 +1,47 @@
 # Changelog
 
+## v1.2.1 (2026-12-25)
+
+### Added
+
+- **Cheat codes for Sega CD and 32X games** (issue #90). 32X cartridges take
+  Game Genie and Action Replay codes like any Genesis cartridge. Sega CD games
+  take Action Replay codes, and the codes can also reach the Sega CD's own
+  memory (`000000`-`07FFFF` and `200000`-`23FFFF`), where many of its games
+  keep their lives and energy.
+- **Cheat files** (issue #80). **Cheats → Cheat codes → Import a cheat
+  file...** reads the `.cht` files that RetroArch and others use and adds their
+  codes for the loaded game with their descriptions, switched off unless the
+  file says otherwise. Codes of several parts stay together and are switched
+  on and off as one. GenX says
+  how many codes it left out and why. It does not come with any cheat files.
+
+### Changed
+
+- **Genesis, Sega CD and 32X games are louder** (issue #79). They were far
+  quieter than Game Gear and Master System games. The loudest moments are held
+  just under the limit instead of being cut off, so nothing distorts. If you
+  had turned GenX up in the Windows volume mixer to make up for it, turn it
+  down again first. Game Gear and Master System games sound as before.
+- Several codes can be selected at once in the cheat list, to remove them or to
+  use them for the loaded game.
+- Netplay needs both players on this version.
+
+### Fixed
+
+- **Corpse Killer (32X CD)** stayed black after the Sega screen whenever a
+  Menacer was plugged in (issue #82), which GenX does by itself for this game.
+  The 32X announces that it is ready with a short message; reading the gun kept
+  the console busy just long enough to miss it.
+- **Menacer shots landed beside the pointer** (issue #83). Corpse Killer was off
+  by half a screen, so its gun looked as if it did not work at all. Each
+  Menacer game reads the gun in its own way, and GenX now knows how for Corpse
+  Killer, Crime Patrol, Mad Dog McCree, Mad Dog II, Who Shot Johnny Rock?, the
+  Menacer 6-Game Cartridge and T2: The Arcade Game. A save state made
+  after calibrating the gun inside a game keeps that calibration, so do it
+  again there. In Corpse Killer, a narrow strip at the right edge of the
+  picture still counts as off the screen; that is in the game itself.
+
 ## v1.2.0 (2026-12-24)
 
 ### Added

@@ -235,7 +235,7 @@ CAPTION "GenX - Cheat codes"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
     LTEXT           "", IDC_GG_NOTE, 10, 8, 360, 18
-    CONTROL         "", IDC_GG_LIST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 10, 30, 360, 130
+    CONTROL         "", IDC_GG_LIST, "SysListView32", LVS_REPORT | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 10, 30, 360, 130
     AUTOCHECKBOX    "Only show codes for the game that is &loaded", IDC_GG_ONLY_THIS, 10, 166, 190, 12
     LTEXT           "Code", IDC_GG_CODE_LABEL, 10, 186, 26, 9
     EDITTEXT        IDC_GG_CODE, 40, 184, 96, 13, ES_AUTOHSCROLL | ES_UPPERCASE
@@ -246,6 +246,7 @@ BEGIN
     PUSHBUTTON      "&Use for this game", IDC_GG_USE_HERE, 130, 204, 90, 15
     AUTOCHECKBOX    "Codes &enabled", IDC_GG_ENABLE, 232, 206, 90, 12
     LTEXT           "", IDC_GG_STATUS, 10, 226, 360, 18
+    PUSHBUTTON      "&Import a cheat file...", IDC_GG_IMPORT, 10, 247, 100, 15
     DEFPUSHBUTTON   "Close", IDOK, 320, 248, 50, 14
 END
 

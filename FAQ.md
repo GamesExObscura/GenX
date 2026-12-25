@@ -207,7 +207,8 @@ button or key.
 
 **Menacer:**
 - Always plugs into port 2, as the real receiver did.
-- Every Menacer game draws its own crosshair.
+- Most Menacer games draw their own crosshair. For those that do not, such as
+  Mad Dog McCree, GenX draws one.
 
 **Justifier:**
 - Shows its own crosshair.
@@ -227,9 +228,10 @@ screen.
 ### Can I use cheats?
 
 Yes. **Cheats → Cheat codes** accepts Game Genie and Pro Action Replay codes
-for the Genesis, Game Gear and Master System. Type them as they're published:
+for the Genesis, 32X, Game Gear and Master System, and Action Replay codes for
+the Sega CD. Type them as they're published:
 
-| Device | Mega Drive / Genesis | Master System / Game Gear |
+| Device | Genesis / 32X / Sega CD | Master System / Game Gear |
 |---|---|---|
 | Game Genie | `ABCD-EFGH` | `00A-000` or `00A-000-000` |
 | Pro Action Replay | `FFxxxx:VVVV` or `FFxxxx:VV` | `00AA-AAVV` |
@@ -237,6 +239,22 @@ for the Genesis, Game Gear and Master System. Type them as they're published:
 Action Replay codes that change RAM, such as lives or energy, are written
 again every frame, the way the real device does it. Codes are saved, and you
 can show only the ones for the loaded game.
+
+A Game Genie code changes a cartridge, so it does nothing in a Sega CD game.
+
+### Can I load a whole file of cheats?
+
+Yes. With the game running, open **Cheats → Cheat codes** and press **Import
+a cheat file...**. GenX reads `.cht` files, the kind RetroArch uses. The codes
+are added to the loaded game, normally switched off; tick the ones you want.
+
+GenX does not come with cheat files. A large free collection is the
+[libretro database](https://github.com/libretro/libretro-database/tree/master/cht),
+made by its contributors and shared under CC BY-SA 4.0. If you have RetroArch,
+you probably have it already, in RetroArch's `cheats` folder.
+
+Some codes are left out, and GenX says how many: those that need a value filled
+in by hand (they contain `??` or `XX`), and those for another console.
 
 ### What do I do with the X-Terminator?
 

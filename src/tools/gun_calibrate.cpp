@@ -125,11 +125,8 @@ int main(int argc, char** argv) {
     int settle = 30;
     std::uint32_t aim_y = 112;
     // What ships, unless --hoffset overrides it. Defaulting this to zero made
-    // the tool silently measure a configuration nobody runs. Set from the
-    // narrow-mode value and then corrected below once the game has picked its
-    // video mode, since the two are different numbers.
-    std::uint32_t h_offset = 0;
-    bool h_offset_given = false;
+    // the tool silently measure a configuration nobody runs.
+    std::uint32_t h_offset = mercury::genesis::ControllerPort::kOwnAlignment;
     bool scan = false;
     bool fire_test = false;
     bool scan_fire = false;
@@ -154,7 +151,6 @@ int main(int argc, char** argv) {
             shots = argv[++i];
         } else if (std::strcmp(argv[i], "--hoffset") == 0 && i + 1 < argc) {
             h_offset = static_cast<std::uint32_t>(std::atoi(argv[++i]));
-            h_offset_given = true;
         } else if (std::strcmp(argv[i], "--scan") == 0) {
             scan = true;
         } else if (std::strcmp(argv[i], "--fire") == 0) {
@@ -188,14 +184,6 @@ int main(int argc, char** argv) {
     for (int frame = 0; frame < warmup; ++frame) {
         drive_pad(machine, frame, true);
         machine.run_frame();
-    }
-    // AFTER the warm-up, when the game has chosen its video mode: the shipping
-    // origin is a different number in each, so which one to compare against is
-    // not known until the mode is.
-    if (!h_offset_given) {
-        h_offset = machine.vdp().wide_mode()
-                       ? mercury::genesis::ControllerPort::kDefaultHOffsetWide
-                       : mercury::genesis::ControllerPort::kDefaultHOffsetNarrow;
     }
     machine.port2().set_light_gun_h_offset(h_offset);
     // A snapshot of the game IN PLAY. Every later sample restores it first, so

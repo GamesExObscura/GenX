@@ -48,7 +48,9 @@ using std::max;
 #include <cstdio>
 
 #include "mercury/core/crosshair.hpp"
+#include "mercury/core/cheat_file.hpp"
 #include "mercury/core/game_genie.hpp"
+#include "mercury/core/output_level.hpp"
 #include "mercury/core/path_text.hpp"
 #include "mercury/gamegear/game_gear.hpp"
 #include "mercury/gamegear/gear_link_session.hpp"
@@ -141,7 +143,24 @@ enum class LinkView { both, first, second };
 struct LibraryCheat {
     mercury::core::Cheat cheat;
     std::vector<std::string> games;
+    // One more part of the cheat above it: "infinite health" can take three
+    // codes, and half of it on is no use to anyone. Imported that way (issue
+    // #80); ticked, unticked and removed together. In the file, a + in front.
+    bool joined = false;
 };
+
+// The parts of the cheat that library entry `at` belongs to: [first, last).
+std::pair<std::size_t, std::size_t> cheat_parts(const std::vector<LibraryCheat>& cheats, std::size_t at) {
+    std::size_t first = at;
+    while (first > 0 && cheats[first].joined) {
+        --first;
+    }
+    std::size_t last = at + 1;
+    while (last < cheats.size() && cheats[last].joined) {
+        ++last;
+    }
+    return {first, last};
+}
 
 // How the picture is shaped inside whatever area it has. "stretch" fills the
 // area exactly, which with a window sized to a whole multiple of the source is
@@ -957,6 +976,8 @@ struct RuntimeState {
     // a Sega CD cannot start without one. Empty still works if there is a
     // folder called BIOS near the disc; otherwise opening a disc says so.
     std::filesystem::path bios_folder_segacd{};
+    // Where a cheat file was last imported from (issue #80).
+    std::filesystem::path cheat_folder{};
     // The whole Game Genie library and the master switch. ONE list for every
     // game, each code carrying which games it is for - see
     // cheat_library_path. It is loaded at startup and saved on every change,
@@ -1005,9 +1026,12 @@ struct RuntimeState {
     HWAVEOUT wave_out = nullptr;
     std::array<AudioBuffer, kAudioBufferCount> audio_buffers{};
     std::vector<std::int16_t> pending_audio;
-    // The Game Gear's PSG output is quiet enough to want a boost; the Mega
-    // Drive's FM chip is not, so the gain is per machine rather than a constant.
+    // The Game Gear's PSG output wants a plain boost. The Mega Drive's mix is
+    // brought up by genesis_level instead, which cannot clip (issue #79).
     int audio_gain = kRuntimeAudioGain;
+    mercury::core::OutputLevel genesis_level;
+    // The loudest it has been since the game went in, for the diagnostic log.
+    int genesis_loudest = 0;
     // Carried between frames so resampling the YM2612's ~53kHz output down to
     // the 44.1kHz device rate does not drift or click at the frame boundary.
     double ym_resample_phase = 0.0;
@@ -3493,8 +3517,34 @@ void collect_audio_genesis(RuntimeState& state) {
     // not something coming out of the Mega Drive's sound chip, so the
     // console's own low-pass has no business shaping it. Before the WAV
     // capture, though, so a recording of a lesson has the lesson in it.
-    mix_piano_audio(state, mixed);
-    record_samples(state, mixed);
+    std::vector<std::int16_t> piano(mixed.size(), 0);
+    mix_piano_audio(state, piano);
+    const auto with_piano = [&piano](std::vector<std::int16_t> samples) {
+        for (std::size_t i = 0; i < samples.size(); ++i) {
+            samples[i] = static_cast<std::int16_t>(std::clamp(samples[i] + piano[i], -32768, 32767));
+        }
+        return samples;
+    };
+    // A recording is the console's own level, as it always was.
+    record_samples(state, with_piano(mixed));
+
+    // THE MEGA DRIVE'S MIX IS QUIET AND THE GAME GEAR'S IS NOT (issue #79):
+    // over the library the two were 23 dB apart, so a volume set for one was
+    // wrong for the other. The piano has a volume of its own that was set
+    // against the game's sound by ear, so with one plugged in nothing moves.
+    const bool piano_plugged =
+        state.genesis.port2().kind() == mercury::genesis::ControllerPort::Kind::miracle_piano;
+    // (A 32X game switches the adapter on before it makes any sound.)
+    const bool sampled_sound =
+        state.genesis.cd_unit_active() || state.genesis.thirtytwox().adapter().enabled();
+    state.genesis_level.set_gain(piano_plugged   ? 1.0
+                                 : sampled_sound ? mercury::core::kSegaCdOr32xLevel
+                                                 : mercury::core::kMegaDriveLevel);
+    state.genesis_level.process(mixed);
+    for (const auto sample : mixed) {
+        state.genesis_loudest = (std::max)(state.genesis_loudest, std::abs(static_cast<int>(sample)));
+    }
+    mixed = with_piano(std::move(mixed));
     state.pending_audio.insert(state.pending_audio.end(), mixed.begin(), mixed.end());
 }
 
@@ -4222,6 +4272,14 @@ void write_diagnostic_log(RuntimeState& state) {
         return;
     }
 
+    if (state.machine == Machine::genesis) {
+        char line[128];
+        std::snprintf(line, sizeof(line), "sound level     : x%.1f, loudest so far %d%% of full scale, volume %d%s\n",
+                      state.genesis_level.gain(), state.genesis_loudest * 100 / 32768, state.volume,
+                      state.muted ? ", muted" : "");
+        out << line << "\n";
+    }
+
     // Action Replay RAM codes in force (issue #48), each with what its address
     // holds right now: a code that is written every frame reads back its own
     // value here, and one that does not shows what the game put there.
@@ -4230,8 +4288,7 @@ void write_diagnostic_log(RuntimeState& state) {
         for (const auto& code : state.ram_cheats) {
             unsigned now = 0;
             if (state.machine == Machine::genesis) {
-                now = code.word ? state.genesis.read16(code.address & 0xFFFFFE)
-                                : state.genesis.read8(code.address);
+                now = state.genesis.cheat_peek(code.address, code.value, code.word);
             } else {
                 now = state.game_gear.peek_ram(static_cast<std::uint16_t>(code.address));
             }
@@ -5534,6 +5591,8 @@ void load_settings(RuntimeState& state) {
             state.bios_folder_32x = std::filesystem::u8path(value);
         } else if (key == "bios_folder_segacd") {
             state.bios_folder_segacd = std::filesystem::u8path(value);
+        } else if (key == "cheat_folder") {
+            state.cheat_folder = std::filesystem::u8path(value);
         } else if (key == "cheats_on") {
             state.cheats_on = value != "0";
         } else if (key.rfind("pad", 0) == 0 && key.find("_dname") != std::string::npos) {
@@ -5757,6 +5816,7 @@ void save_settings(const RuntimeState& state) {
     // The Game Genie master switch. The codes themselves are per game and
     // live in their own files; this is the one "are cheats on at all" bit.
     out << "cheats_on=" << (state.cheats_on ? 1 : 0) << "\n";
+    out << "cheat_folder=" << utf8_of(state.cheat_folder) << "\n";
     for (int player = 0; player < kPlayerCount; ++player) {
         const auto prefix = "pad" + std::to_string(player + 1);
         // What the player CHOSE, not what a window has temporarily plugged in.
@@ -6281,6 +6341,7 @@ void load_state_slot(RuntimeState& state, int slot) {
     // The restored machine may be in a different video mode than the one that
     // was running, so the picture has to be re-read rather than assumed.
     state.pending_audio.clear();
+    state.genesis_level.reset();
     update_framebuffer(state);
     const int adapter_now = team_player_in(state);
     set_status(state, L"state " + std::to_wstring(slot) + L" loaded" +
@@ -7199,6 +7260,17 @@ void apply_cheats(RuntimeState& state) {
     state.ram_cheats.clear();
     const bool mega = cheats_are_mega_drive(state);
     const auto game = current_game_key(state);
+    // EVERY PATCH COMES OUT BEFORE ANY GOES IN, LAST IN FIRST OUT. Two codes
+    // for the same place are normal ("start with 5 lives", "start with 9"),
+    // and each remembers what it replaced - for the second one, the first
+    // one's word. Taking them out one at a time in any other order put that
+    // back as if it were the game's own, and it stayed for good.
+    for (auto it = state.cheats.rbegin(); it != state.cheats.rend(); ++it) {
+        if (it->cheat.applied) {
+            state.genesis.cartridge().patch16(it->cheat.address & ~std::uint32_t{1}, it->cheat.original);
+            it->cheat.applied = false;
+        }
+    }
     for (auto& entry : state.cheats) {
         auto& cheat = entry.cheat;
         // AN 8-DIGIT 00... CODE IS TWO CODES (issue #48): a Mega Drive Game
@@ -7207,10 +7279,6 @@ void apply_cheats(RuntimeState& state) {
         if (cheat.ambiguous) {
             const bool as_mega_drive = cheat.device == mercury::core::Cheat::Device::game_genie;
             if (as_mega_drive != mega) {
-                if (cheat.applied) {
-                    state.genesis.cartridge().patch16(cheat.address & ~std::uint32_t{1}, cheat.original);
-                    cheat.applied = false;
-                }
                 mercury::core::Cheat redecoded;
                 std::string ignored;
                 if (mercury::core::decode_cheat(
@@ -7237,6 +7305,16 @@ void apply_cheats(RuntimeState& state) {
             }
             continue;
         }
+        // With a disc in, the low addresses are the Sega CD's own memory and
+        // not a cartridge (issue #90). Only an Action Replay code says so: a
+        // Game Genie answers for a cartridge, and there is none.
+        if (cheat.word && mega && cheat.device == mercury::core::Cheat::Device::action_replay &&
+            state.genesis.cheat_is_memory(cheat.address)) {
+            if (want) {
+                state.ram_cheats.push_back({cheat.address, cheat.value, cheat.word});
+            }
+            continue;
+        }
         if (!cheat.word) {
             // Game Gear / Master System: nothing to undo, it is simply in the
             // map or it is not.
@@ -7250,12 +7328,9 @@ void apply_cheats(RuntimeState& state) {
         // than in the decoder - the decoder's job is to say what the code
         // says, and every real code names an even address anyway.
         const std::uint32_t at = cheat.address & ~std::uint32_t{1};
-        if (want && mega && !cheat.applied) {
+        if (want && mega) {
             cheat.original = state.genesis.cartridge().patch16(at, cheat.value);
             cheat.applied = true;
-        } else if ((!want || !mega) && cheat.applied) {
-            state.genesis.cartridge().patch16(at, cheat.original);
-            cheat.applied = false;
         }
     }
     state.game_gear.attach_cheats(state.cheat_map.empty() ? nullptr : &state.cheat_map);
@@ -7267,13 +7342,11 @@ void apply_ram_cheats(RuntimeState& state) {
     if (state.ram_cheats.empty() || !state.rom_loaded) {
         return;
     }
+    // Over netplay a code means exactly what it says: see set_cheat_learning.
+    state.genesis.set_cheat_learning(!state.netplay.active());
     for (const auto& code : state.ram_cheats) {
         if (state.machine == Machine::genesis) {
-            if (code.word) {
-                state.genesis.write16(code.address & 0xFFFFFE, code.value);
-            } else {
-                state.genesis.write8(code.address, static_cast<std::uint8_t>(code.value));
-            }
+            state.genesis.cheat_poke(code.address, code.value, code.word);
         } else {
             state.game_gear.poke_ram(static_cast<std::uint16_t>(code.address),
                                      static_cast<std::uint8_t>(code.value));
@@ -7315,9 +7388,11 @@ void save_cheats(const RuntimeState& state) {
     }
     out << "# GenX Game Genie codes. One a line:\n"
         << "#   code|on or off|games it is for, separated by *|what it does\n"
-        << "# An empty game list means the code is used for every game.\n";
+        << "# An empty game list means the code is used for every game.\n"
+        << "# A + in front: one more part of the cheat on the line above.\n";
     for (const auto& entry : state.cheats) {
-        out << entry.cheat.code << "|" << (entry.cheat.enabled ? "on" : "off") << "|";
+        out << (entry.joined ? "+" : "") << entry.cheat.code << "|"
+            << (entry.cheat.enabled ? "on" : "off") << "|";
         for (std::size_t i = 0; i < entry.games.size(); ++i) {
             if (i != 0) {
                 // A STAR, NOT A COMMA. Game names are file names and file
@@ -7369,6 +7444,7 @@ void load_cheat_library(RuntimeState& state) {
                                          entry.cheat, error)) {
             continue;  // a typo someone saved by hand
         }
+        entry.joined = !state.cheats.empty() && fields[0][0] == '+';
         entry.cheat.enabled = fields.size() < 2 || fields[1].rfind("on", 0) == 0;
         if (fields.size() > 2 && !fields[2].empty()) {
             std::size_t from = 0;
@@ -7672,6 +7748,8 @@ void finish_loading_machine(RuntimeState& state, Machine machine,
     state.ym_resample_phase = 0.0;
     state.ym_previous_mono = 0;
     state.pending_audio.clear();
+    state.genesis_level.reset();
+    state.genesis_loudest = 0;
     state.rgb_frame.clear();
     state.bgra_frame.clear();
     // Snapshots of the cartridge that was in a moment ago.
@@ -7876,6 +7954,7 @@ void restart_machine(RuntimeState& state, bool hard) {
     state.ym_resample_phase = 0.0;
     state.ym_previous_mono = 0;
     state.pending_audio.clear();
+    state.genesis_level.reset();
     // Snapshots from before the reset would rewind straight back past it.
     state.rewind_history.clear();
     state.rewind_countdown = 0;
@@ -10711,7 +10790,7 @@ void game_genie_fill_list(HWND dialog, const RuntimeState& state) {
         LVITEMW item{};
         item.mask = LVIF_TEXT;
         item.iItem = row;
-        auto code = widen(cheat.code);
+        auto code = (entry.joined ? L"+ " : L"") + widen(cheat.code);
         item.pszText = code.data();
         SendMessageW(list, LVM_INSERTITEMW, 0, reinterpret_cast<LPARAM>(&item));
         // What it patches, in the machine's own terms. A person checking a
@@ -10747,18 +10826,150 @@ void game_genie_fill_list(HWND dialog, const RuntimeState& state) {
     g_game_genie_filling = false;
 }
 
-// The library entry the selected row stands for, or -1.
-std::ptrdiff_t game_genie_selected(HWND dialog) {
+// The library entries the selected rows stand for, whole cheats only, in the
+// library's order and each once.
+std::vector<std::size_t> game_genie_selected(HWND dialog, const RuntimeState& state) {
     HWND list = GetDlgItem(dialog, IDC_GG_LIST);
-    const int row = ListView_GetNextItem(list, -1, LVNI_SELECTED);
-    if (row < 0 || static_cast<std::size_t>(row) >= g_game_genie_rows.size()) {
-        return -1;
+    std::vector<std::size_t> chosen;
+    for (int row = ListView_GetNextItem(list, -1, LVNI_SELECTED); row >= 0;
+         row = ListView_GetNextItem(list, row, LVNI_SELECTED)) {
+        if (static_cast<std::size_t>(row) >= g_game_genie_rows.size()) {
+            break;
+        }
+        const auto [first, last] =
+            cheat_parts(state.cheats, g_game_genie_rows[static_cast<std::size_t>(row)]);
+        for (auto at = first; at < last; ++at) {
+            if (chosen.empty() || chosen.back() < at) {
+                chosen.push_back(at);
+            }
+        }
     }
-    return static_cast<std::ptrdiff_t>(g_game_genie_rows[static_cast<std::size_t>(row)]);
+    return chosen;
 }
 
 void game_genie_say(HWND dialog, const std::wstring& text) {
     SetDlgItemTextW(dialog, IDC_GG_STATUS, text.c_str());
+}
+
+// CHEAT FILES (issue #80): RetroArch's cheat database, and anything else in
+// its format. GenX does not come with the database - it is other people's
+// collection under a licence of its own - so this takes in the file for one
+// game from wherever the player keeps it.
+void import_cheat_file(HWND dialog, RuntimeState& state) {
+    const auto playing = current_game_key(state);
+    std::array<wchar_t, 2048> picked{};
+    std::wstring folder;
+    std::error_code ignored;
+    if (!state.cheat_folder.empty() && std::filesystem::is_directory(state.cheat_folder, ignored)) {
+        folder = state.cheat_folder.wstring();
+        // The database names its files after the games, so the one for this
+        // game is usually sitting where the last one was.
+        const auto likely = widen(playing) + L".cht";
+        if (!playing.empty() && likely.size() < picked.size() &&
+            std::filesystem::exists(state.cheat_folder / likely, ignored)) {
+            std::copy(likely.begin(), likely.end(), picked.begin());
+        }
+    }
+    OPENFILENAMEW open{};
+    open.lStructSize = sizeof(open);
+    open.hwndOwner = dialog;
+    open.lpstrFilter = L"Cheat files (*.cht)\0*.cht\0All files\0*.*\0\0";
+    open.lpstrFile = picked.data();
+    open.nMaxFile = static_cast<DWORD>(picked.size());
+    open.lpstrTitle = L"Import a cheat file";
+    open.lpstrInitialDir = folder.empty() ? nullptr : folder.c_str();
+    open.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    if (!GetOpenFileNameW(&open)) {
+        return;
+    }
+    const std::filesystem::path path(picked.data());
+    state.cheat_folder = path.parent_path();
+    save_settings(state);
+
+    std::string text;
+    {
+        std::ifstream in(path, std::ios::binary);
+        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    using mercury::core::CheatSystem;
+    const auto system = !state.rom_loaded            ? CheatSystem::unknown
+                        : cheats_are_mega_drive(state) ? CheatSystem::mega_drive
+                                                       : CheatSystem::master_system;
+    mercury::core::CheatFile file;
+    std::string error;
+    if (!mercury::core::read_cheat_file(text, system, file, error)) {
+        game_genie_say(dialog, L"That is not a cheat file GenX can read: " + widen(error) + L".");
+        return;
+    }
+    // For the game that is open. With nothing open, for the one the file is
+    // named after.
+    const auto game =
+        playing.empty() ? mercury::core::cheat_file_game(narrow(path.stem().wstring())) : playing;
+    int added = 0;
+    int already = 0;
+    const auto first_new = state.cheats.size();
+    for (const auto& cheat : file.cheats) {
+        // The same codes for the same game, whatever they are called there.
+        bool have = false;
+        for (std::size_t at = 0; at < state.cheats.size() && !have;) {
+            const auto [first, last] = cheat_parts(state.cheats, at);
+            const auto& games = state.cheats[first].games;
+            have = last - first == cheat.parts.size() &&
+                   (games.empty() || std::find(games.begin(), games.end(), game) != games.end());
+            for (std::size_t i = 0; have && i < cheat.parts.size(); ++i) {
+                have = state.cheats[first + i].cheat.code == cheat.parts[i].code;
+            }
+            at = last;
+        }
+        if (have) {
+            ++already;
+            continue;
+        }
+        for (std::size_t i = 0; i < cheat.parts.size(); ++i) {
+            LibraryCheat entry;
+            entry.cheat = cheat.parts[i];
+            entry.cheat.description = cheat.description;
+            entry.cheat.enabled = cheat.enabled;
+            entry.games.push_back(game);
+            entry.joined = i != 0;
+            state.cheats.push_back(std::move(entry));
+        }
+        ++added;
+    }
+    apply_cheats(state);
+    save_cheats(state);
+    game_genie_fill_list(dialog, state);
+    // Show the first of them, selected, however long the list already was.
+    HWND list = GetDlgItem(dialog, IDC_GG_LIST);
+    for (std::size_t row = 0; row < g_game_genie_rows.size(); ++row) {
+        if (g_game_genie_rows[row] == first_new) {
+            ListView_EnsureVisible(list, static_cast<int>(g_game_genie_rows.size()) - 1, FALSE);
+            ListView_EnsureVisible(list, static_cast<int>(row), FALSE);
+            ListView_SetItemState(list, static_cast<int>(row), LVIS_SELECTED | LVIS_FOCUSED,
+                                  LVIS_SELECTED | LVIS_FOCUSED);
+            break;
+        }
+    }
+    std::wstring said = added == 0 ? L"Nothing new for " + widen(game) + L"."
+                                   : std::to_wstring(added) + (added == 1 ? L" cheat" : L" cheats") +
+                                         L" added for " + widen(game) + L". Tick the ones you want.";
+    if (already != 0) {
+        said += L" " + std::to_wstring(already) + L" already here.";
+    }
+    if (file.left_out() != 0) {
+        said += L" Left out: ";
+        std::wstring why;
+        const auto reason = [&why](int count, const wchar_t* text) {
+            if (count != 0) {
+                why += (why.empty() ? L"" : L", ") + std::to_wstring(count) + text;
+            }
+        };
+        reason(file.need_a_value, L" with a value to fill in");
+        reason(file.other_console, L" for another console");
+        reason(file.unreadable, L" not readable");
+        said += why + L".";
+    }
+    game_genie_say(dialog, said);
 }
 
 INT_PTR CALLBACK game_genie_proc(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -10772,9 +10983,9 @@ INT_PTR CALLBACK game_genie_proc(HWND dialog, UINT message, WPARAM wparam, LPARA
             // restriction that is not there - and with no game loaded there
             // is no machine to name.
             SetDlgItemTextW(dialog, IDC_GG_NOTE,
-                            L"Game Genie: ABCD-EFGH (Mega Drive), 00A-000 or 00A-000-000 (Master "
-                            L"System / Game Gear). Action Replay: AAAAAA:VVVV (Mega Drive), "
-                            L"00AA-AAVV (Master System / Game Gear).");
+                            L"Game Genie: ABCD-EFGH (Mega Drive, 32X), 00A-000 or 00A-000-000 (Master "
+                            L"System, Game Gear). Action Replay: AAAAAA:VVVV (Mega Drive, 32X, Sega "
+                            L"CD), 00AA-AAVV (Master System, Game Gear).");
             HWND list = GetDlgItem(dialog, IDC_GG_LIST);
             ListView_SetExtendedListViewStyle(
                 list, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
@@ -10829,9 +11040,20 @@ INT_PTR CALLBACK game_genie_proc(HWND dialog, UINT message, WPARAM wparam, LPARA
                     ((changed->uOldState ^ changed->uNewState) & LVIS_STATEIMAGEMASK) != 0) {
                     const auto row = static_cast<std::size_t>(changed->iItem);
                     if (row < g_game_genie_rows.size()) {
-                        const auto index = g_game_genie_rows[row];
-                        state->cheats[index].cheat.enabled =
+                        // Every part of a cheat goes on or off with the others.
+                        const bool on =
                             ListView_GetCheckState(header->hwndFrom, changed->iItem) != FALSE;
+                        const auto [first, last] = cheat_parts(state->cheats, g_game_genie_rows[row]);
+                        g_game_genie_filling = true;
+                        for (std::size_t other = 0; other < g_game_genie_rows.size(); ++other) {
+                            const auto index = g_game_genie_rows[other];
+                            if (index >= first && index < last) {
+                                state->cheats[index].cheat.enabled = on;
+                                ListView_SetCheckState(header->hwndFrom, static_cast<int>(other),
+                                                       on ? TRUE : FALSE);
+                            }
+                        }
+                        g_game_genie_filling = false;
                         apply_cheats(*state);
                         save_cheats(*state);
                     }
@@ -10845,8 +11067,8 @@ INT_PTR CALLBACK game_genie_proc(HWND dialog, UINT message, WPARAM wparam, LPARA
             }
             const int control = LOWORD(wparam);
             if (control == IDC_GG_ADD) {
-                wchar_t typed[64] = L"";
-                GetDlgItemTextW(dialog, IDC_GG_CODE, typed, 64);
+                wchar_t typed[1024] = L"";
+                GetDlgItemTextW(dialog, IDC_GG_CODE, typed, 1024);
                 wchar_t note[256] = L"";
                 GetDlgItemTextW(dialog, IDC_GG_DESCRIPTION, note, 256);
                 // A published multi-part cheat is several codes joined with
@@ -10885,6 +11107,12 @@ INT_PTR CALLBACK game_genie_proc(HWND dialog, UINT message, WPARAM wparam, LPARA
                                        L"Mega Drive game is loaded, so it will not do anything"
                                      : L" - but that is a Mega Drive code and a Game Gear game "
                                        L"is loaded, so it will not do anything";
+                } else if (state->rom_loaded && mega && state->genesis.cd_mode() &&
+                           cheat_is_for_mega_drive(decoded.front()) &&
+                           decoded.front().device == mercury::core::Cheat::Device::game_genie) {
+                    note_text = L" - but a Game Genie code changes a cartridge and this game is on "
+                                L"a disc, so it will not do anything. Sega CD codes look like "
+                                L"FFxxxx:xxxx";
                 }
                 for (auto& cheat : decoded) {
                     LibraryCheat entry;
@@ -10903,32 +11131,42 @@ INT_PTR CALLBACK game_genie_proc(HWND dialog, UINT message, WPARAM wparam, LPARA
                 if (decoded.size() > 1) {
                     said += L" and " + std::to_wstring(decoded.size() - 1) + L" more";
                 }
-                game_genie_say(dialog, said + L" added." + note_text);
+                game_genie_say(dialog, said + L" added" + note_text + L".");
                 return TRUE;
             }
             if (control == IDC_GG_REMOVE) {
-                const auto index = game_genie_selected(dialog);
-                if (index < 0) {
+                const auto chosen = game_genie_selected(dialog, *state);
+                if (chosen.empty()) {
                     game_genie_say(dialog, L"Pick a code in the list first.");
                     return TRUE;
                 }
-                // Turn it off before it goes, or a Mega Drive code's patch
+                // Turn them off before they go, or a Mega Drive code's patch
                 // stays in the cartridge with nothing left to undo it.
-                state->cheats[static_cast<std::size_t>(index)].cheat.enabled = false;
+                for (const auto index : chosen) {
+                    state->cheats[index].cheat.enabled = false;
+                }
                 apply_cheats(*state);
-                state->cheats.erase(state->cheats.begin() + index);
+                for (auto it = chosen.rbegin(); it != chosen.rend(); ++it) {
+                    state->cheats.erase(state->cheats.begin() + static_cast<std::ptrdiff_t>(*it));
+                }
                 apply_cheats(*state);
                 save_cheats(*state);
                 game_genie_fill_list(dialog, *state);
-                game_genie_say(dialog, L"Removed.");
+                game_genie_say(dialog, chosen.size() == 1
+                                           ? std::wstring(L"Removed.")
+                                           : std::to_wstring(chosen.size()) + L" codes removed.");
+                return TRUE;
+            }
+            if (control == IDC_GG_IMPORT) {
+                import_cheat_file(dialog, *state);
                 return TRUE;
             }
             // Adding a game to a code, but not taking one away: a code that
             // should not fire is simply unticked, which is one control doing
             // one obvious thing rather than two that overlap.
             if (control == IDC_GG_USE_HERE) {
-                const auto index = game_genie_selected(dialog);
-                if (index < 0) {
+                const auto chosen = game_genie_selected(dialog, *state);
+                if (chosen.empty()) {
                     game_genie_say(dialog, L"Pick a code in the list first.");
                     return TRUE;
                 }
@@ -10938,16 +11176,21 @@ INT_PTR CALLBACK game_genie_proc(HWND dialog, UINT message, WPARAM wparam, LPARA
                                            L"is for.");
                     return TRUE;
                 }
-                auto& entry = state->cheats[static_cast<std::size_t>(index)];
-                if (std::find(entry.games.begin(), entry.games.end(), game) ==
-                    entry.games.end()) {
-                    entry.games.push_back(game);
+                for (const auto index : chosen) {
+                    auto& entry = state->cheats[index];
+                    if (std::find(entry.games.begin(), entry.games.end(), game) ==
+                        entry.games.end()) {
+                        entry.games.push_back(game);
+                    }
                 }
                 apply_cheats(*state);
                 save_cheats(*state);
                 game_genie_fill_list(dialog, *state);
                 game_genie_say(dialog,
-                               widen(entry.cheat.code) + L" is now used for " + widen(game) + L".");
+                               (chosen.size() == 1
+                                    ? widen(state->cheats[chosen.front()].cheat.code) + L" is"
+                                    : std::to_wstring(chosen.size()) + L" codes are") +
+                                   L" now used for " + widen(game) + L".");
                 return TRUE;
             }
             if (control == IDC_GG_ONLY_THIS) {
@@ -11198,6 +11441,7 @@ bool swap_disc_to(RuntimeState& state, const std::filesystem::path& path) {
         MessageBoxW(state.window, widen(error).c_str(), L"GenX", MB_OK | MB_ICONERROR);
         return false;
     }
+    state.genesis.recognise_gun_game();
     // The window title follows the disc, not the session: a save state or a
     // screenshot taken after the swap belongs to the disc that is in now.
     state.rom_path = path;
@@ -11719,8 +11963,9 @@ bool light_gun_selected(const RuntimeState& state) {
 // Whether the running game draws its own sight for a Menacer. Sega's Menacer
 // cartridges do. The Sega CD's American Laser Games discs and Corpse Killer
 // take the Menacer but draw nothing - Mad Dog McCree shows only the score, the
-// lives and the bullets - so for them GenX draws the sight, as it does for the
-// Justifier.
+// lives and the bullets, and a mark where a shot went - so for them GenX draws
+// the sight, as it does for the Justifier. The 32X version of Corpse Killer is
+// not like the Sega CD one here: it has a white cross of its own.
 bool menacer_game_draws_sight(const RuntimeState& state) {
     if (!state.rom_loaded || state.machine != Machine::genesis || !state.genesis.cd_mode()) {
         return true;
@@ -11728,7 +11973,10 @@ bool menacer_game_draws_sight(const RuntimeState& state) {
     auto title = state.genesis.segacd().disc().title();
     std::transform(title.begin(), title.end(), title.begin(),
                    [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-    for (const char* name : {"CORPSE KILLER", "MAD DOG", "WHO SHOT JOHNNY ROCK", "CRIME PATROL",
+    if (title.find("CORPSE KILLER") != std::string::npos) {
+        return state.genesis.thirtytwox().adapter().enabled();
+    }
+    for (const char* name : {"MAD DOG", "WHO SHOT JOHNNY ROCK", "CRIME PATROL",
                              "SPACE PIRATES", "DRUG WARS"}) {
         if (title.find(name) != std::string::npos) {
             return false;

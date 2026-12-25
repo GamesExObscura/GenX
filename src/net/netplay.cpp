@@ -35,7 +35,11 @@ constexpr std::uint32_t kMagic = 0x584E4547;  // "GENX"
 // longer - refused at the door for the same reason. (5 is the number the
 // save-state padding change took on its own branch, which this one does not
 // carry; skipping it keeps the two from ever claiming the same number.)
-constexpr std::uint32_t kProtocolVersion = 6;
+// 7: the state is the same, the machine is not: a Menacer answers where its
+// game expects it to (issue #83), a 32X disc's program waits for its message to
+// be read (issue #82), and cheat codes reach the Sega CD's memory (issue #90).
+// Two ends that disagree on any of those would part mid-game.
+constexpr std::uint32_t kProtocolVersion = 7;
 constexpr std::size_t kKeyBytes = 32;   // AES-256
 constexpr std::size_t kNonceBytes = 12;
 constexpr std::size_t kTagBytes = 16;

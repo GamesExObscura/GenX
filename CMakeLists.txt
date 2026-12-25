@@ -29,6 +29,8 @@ add_library(mercury
     src/core/m68k_cpu.cpp
     src/core/sh2_cpu.cpp
     src/core/game_genie.cpp
+    src/core/cheat_file.cpp
+    src/core/output_level.cpp
     src/core/chd.cpp
     src/core/lzma.cpp
     src/core/flac.cpp
@@ -106,7 +108,7 @@ target_link_libraries(genx PRIVATE mercury gdiplus dwmapi comdlg32 msimg32 ole32
 # the newest release on GitHub. Bump it with each release. It can be overridden
 # when configuring (-DGENX_VERSION=0.9.0) to test the "new version" message.
 if(NOT GENX_VERSION)
-    set(GENX_VERSION 1.2.0)
+    set(GENX_VERSION 1.2.1)
 endif()
 # A pre-release label such as RC1, empty for a release. Shown after the
 # version ("GenX 1.1.3 RC1") and it makes the update check treat the release
@@ -369,6 +371,14 @@ target_link_libraries(justifier_tests PRIVATE mercury)
 
 add_test(NAME justifier_tests COMMAND justifier_tests)
 
+add_executable(menacer_tests
+    src/tests/menacer_tests.cpp
+)
+
+target_link_libraries(menacer_tests PRIVATE mercury)
+
+add_test(NAME menacer_tests COMMAND menacer_tests)
+
 add_executable(vdp_counter_tests
     src/tests/vdp_counter_tests.cpp
 )
@@ -452,6 +462,30 @@ add_executable(game_genie_tests
 target_link_libraries(game_genie_tests PRIVATE mercury)
 
 add_test(NAME game_genie_tests COMMAND game_genie_tests)
+
+add_executable(cheat_file_tests
+    src/tests/cheat_file_tests.cpp
+)
+
+target_link_libraries(cheat_file_tests PRIVATE mercury)
+
+add_test(NAME cheat_file_tests COMMAND cheat_file_tests)
+
+add_executable(cheat_memory_tests
+    src/tests/cheat_memory_tests.cpp
+)
+
+target_link_libraries(cheat_memory_tests PRIVATE mercury)
+
+add_test(NAME cheat_memory_tests COMMAND cheat_memory_tests)
+
+add_executable(output_level_tests
+    src/tests/output_level_tests.cpp
+)
+
+target_link_libraries(output_level_tests PRIVATE mercury)
+
+add_test(NAME output_level_tests COMMAND output_level_tests)
 
 add_executable(ym2612_ssg_tests
     src/tests/ym2612_ssg_tests.cpp

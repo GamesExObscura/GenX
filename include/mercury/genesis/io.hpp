@@ -1,5 +1,6 @@
 ﻿#pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -129,57 +130,101 @@ public:
     // own crosshair sits half a screen to the right of the pointer and wraps
     // round the edge, which is exactly what T2 showed.
     //
-    // The Menacer alone is scaled first. Its games multiply the raw reading up
-    // by a fixed factor of their own, so the emulator has to hand them a value
-    // that is correspondingly short or their crosshair runs away from the
-    // pointer as it crosses the screen. 289/320 is the reference's constant.
+    // A Menacer game is not handled that way, because no two of them agree on
+    // what the counter means: each has its own rule for turning a step into a
+    // pixel (see GunAlignment), and handing it the plain position leaves its
+    // sight beside the pointer. So the rule is run backwards here - which step
+    // makes THIS game arrive at the pixel the player is pointing at?
     [[nodiscard]] std::uint32_t light_gun_h(bool wide) const noexcept {
         const std::uint32_t steps = wide ? 210u : 171u;
-        const std::uint32_t aim = selected_aim_x();
-        const std::uint32_t x = kind_ == Kind::menacer ? (aim * 289u) / 320u : aim;
-        const std::uint32_t origin = wide ? h_offset_wide_ : h_offset_narrow_;
-        const std::uint32_t index = (x / 2u + origin) % steps;
         // The counter's own numbering: contiguous, then the blanking jump.
         const std::uint32_t last = wide ? 0xB6u : 0x93u;
         const std::uint32_t after = wide ? 0xE5u : 0xE9u;
+        const std::uint32_t aim = selected_aim_x();
+        std::uint32_t index = 0;
+        if (kind_ == Kind::menacer && !h_offset_given_) {
+            const auto& rule = menacer_alignment_;
+            const auto step_for = [&rule](std::uint32_t pixel) {
+                return (pixel * 1000u + rule.step / 2u) / rule.step;
+            };
+            index = step_for(aim + rule.start);
+            if (index > last && rule.jump != 0) {
+                // The line ends where this game's picture does: no wrapping.
+                index = std::min(step_for(aim + rule.start - rule.jump), steps - 1u);
+                if (index <= last) {
+                    // A pixel the jump skips: whichever side of it is nearer.
+                    const std::uint32_t middle =
+                        ((2u * last + 1u) * rule.step + rule.jump * 1000u) / 2u;
+                    index = (aim + rule.start) * 1000u < middle ? last : last + 1u;
+                }
+            }
+            index %= steps;
+        } else {
+            const std::uint32_t x = kind_ == Kind::menacer ? (aim * 289u) / 320u : aim;
+            index = (x / 2u + (wide ? h_offset_wide_ : h_offset_narrow_)) % steps;
+        }
         return index <= last ? index : (after + (index - last - 1u));
     }
-    // Where the visible screen starts along the scanline, in H counter steps.
-    // BOTH are measured against real games, and neither is derived from the
-    // other - that was tried and is wrong.
+
+    // How one Menacer game reads the gun:
+    //     pixel across = counter step * step / 1000 - start
+    //     line down    = counter line - lines
+    // A real Menacer is lined up by the player, on the game's own calibration
+    // screen, for their own television - so the games never had to agree, and
+    // they do not. These are measured: the aim was swept across the screen and
+    // the position read back out of each game's memory, where its own sight is
+    // drawn from.
+    struct GunAlignment {
+        std::uint32_t start = 146;
+        std::uint32_t step = 2250;  // thousandths of a pixel
+        std::int32_t lines = 0;
+        // Pixels a game adds on the far side of the counter's blanking jump.
+        std::uint32_t jump = 0;
+    };
+    // Genesis sets the running game's own (kMenacerGames). Until then, and for a
+    // game that has not been measured, this is Corpse Killer's rule across the
+    // screen and no shift down it.
+    void set_menacer_alignment(const GunAlignment& alignment) noexcept {
+        menacer_alignment_ = alignment;
+    }
+    // The raster line on which the selected gun sees the beam. Only a Menacer
+    // game's own rule can make it another line than the one aimed at.
+    [[nodiscard]] std::uint32_t light_gun_line() const noexcept {
+        const auto line = static_cast<std::int32_t>(selected_aim_y()) +
+                          (kind_ == Kind::menacer ? menacer_alignment_.lines : 0);
+        return line < 0 ? 0u : static_cast<std::uint32_t>(line);
+    }
+
+    // Where the visible screen starts along the scanline for a Justifier, in H
+    // counter steps.
     //
-    // 320-wide: 136, from T2: The Arcade Game. Found by scanning all 210
-    // possible origins and scoring each against where the game drew its own
-    // crosshair versus where the gun was pointed. A clean minimum, 1.6 pixels
-    // average error across the screen, rising either side.
+    // 256-wide, which is what every Justifier game runs in: 0, meaning no
+    // offset at all. Getting here took three steps. Scaling a 320-wide value by
+    // line length gave 110 and put the shot half a screen away. Firing at
+    // Lethal Enforcers and finding which aim hits a target narrowed it to about
+    // 168, but that oracle is only good to ten pixels or so, because the impact
+    // mark is centred on the ENEMY SPRITE rather than on the bullet - two
+    // different targets disagreed by fourteen pixels. The player then reported
+    // the shot landing slightly left of the sight, which needs a few steps
+    // MORE, and 168 plus three steps wraps to exactly 0.
     //
-    // 256-wide: 0, meaning no offset at all - the plain x/2 that Genesis Plus
-    // GX uses. Getting here took three steps. Scaling the wide value by line
-    // length gave 110 and put the shot half a screen away. Firing at Lethal
-    // Enforcers and finding which aim hits a target narrowed it to about 168,
-    // but that oracle is only good to ten pixels or so, because the impact mark
-    // is centred on the ENEMY SPRITE rather than on the bullet - two different
-    // targets disagreed by fourteen pixels. The player then reported the shot
-    // landing slightly left of the sight, which needs a few steps MORE, and
-    // 168 plus three steps wraps to exactly 0. Two independent routes to the
-    // same place, one of them the reference implementation.
-    //
-    // The first attempt scaled one from the other by line length, on the theory
-    // that the origin is a position in time and a narrow line has fewer steps
-    // in the same time. That predicted 110 and put the shot most of a screen
-    // away from the sight. Whatever the origin really describes, it is not that.
-    //
-    // The two axes cannot be separated with the games available: every Menacer
-    // title in the library runs 320-wide and every Justifier title 256-wide, so
-    // "per video mode" and "per gun" fit the measurements equally well. Stored
-    // per mode because that is where the step COUNT differs.
+    // 320-wide: no Justifier game to measure. 136 lined up the CORNER of T2's
+    // sight, a Menacer game's; it is kept for want of anything better.
     static constexpr std::uint32_t kDefaultHOffsetWide = 136;
     static constexpr std::uint32_t kDefaultHOffsetNarrow = 0;
-    // Sets both, so a calibration tool can pass a value in whichever mode the
-    // game it is measuring happens to run in.
+    // For the calibration tools: a fixed origin for either gun and either video
+    // mode, in place of the game's own rule. kOwnAlignment goes back to that.
+    static constexpr std::uint32_t kOwnAlignment = 0xFFFFFFFF;
     void set_light_gun_h_offset(std::uint32_t offset) noexcept {
+        if (offset == kOwnAlignment) {
+            h_offset_wide_ = kDefaultHOffsetWide;
+            h_offset_narrow_ = kDefaultHOffsetNarrow;
+            h_offset_given_ = false;
+            return;
+        }
         h_offset_wide_ = offset % 210u;
         h_offset_narrow_ = offset % 171u;
+        h_offset_given_ = true;
     }
 
     void write_data(std::uint8_t value) noexcept;
@@ -271,6 +316,8 @@ private:
     std::uint32_t aim_y_ = 0;
     std::uint32_t h_offset_wide_ = kDefaultHOffsetWide;
     std::uint32_t h_offset_narrow_ = kDefaultHOffsetNarrow;
+    bool h_offset_given_ = false;
+    GunAlignment menacer_alignment_{};
     std::uint32_t gun2_x_ = 0;
     std::uint32_t gun2_y_ = 0;
     bool gun2_present_ = false;

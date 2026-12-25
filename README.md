@@ -13,7 +13,7 @@ plays:
 - **Game Gear**
 - **Master System**
 
-It also has netplay, light guns, the Miracle Piano and Game Genie codes.
+It also has netplay, light guns, the Miracle Piano and cheat codes.
 
 GenX does not come with any games or BIOS files. You need your own.
 
@@ -59,8 +59,9 @@ GenX does not come with any games or BIOS files. You need your own.
 - **HeartBeat Catalyst**, the exercise box of Outback Joey and three other
   games. It plugs itself in, and Y, X, Z and Mode on a six-button pad stand in
   for the bike and the pulse clip.
-- **Game Genie** codes for the Genesis, Game Gear and Master System, kept per
-  game.
+- **Cheat codes**, kept per game: Game Genie for cartridges, and Pro Action
+  Replay for all five consoles, Sega CD included. Cheat files (`.cht`) can be
+  imported.
 
 **Multiplayer**
 - **Netplay.** Two players over a network or the internet, on Genesis, 32X and

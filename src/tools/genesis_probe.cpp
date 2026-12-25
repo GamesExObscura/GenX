@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "mercury/core/game_genie.hpp"
 #include "mercury/genesis/game_quirks.hpp"
 #include "mercury/genesis/genesis.hpp"
 #include "mercury/segacd/bios.hpp"
@@ -204,10 +205,19 @@ void apply_port_options(mercury::genesis::Genesis& machine) {
     if (const char* e = std::getenv("MERCURY_PORT2"); e != nullptr && *e != '\0') {
         using Kind = mercury::genesis::ControllerPort::Kind;
         const std::string name(e);
-        machine.port2().set_kind(name == "tap"    ? Kind::team_player
-                                 : name == "pad6" ? Kind::pad6
-                                 : name == "none" ? Kind::none
-                                                  : Kind::pad3);
+        machine.port2().set_kind(name == "tap"         ? Kind::team_player
+                                 : name == "pad6"      ? Kind::pad6
+                                 : name == "none"      ? Kind::none
+                                 : name == "menacer"   ? Kind::menacer
+                                 : name == "justifier" ? Kind::justifier
+                                                       : Kind::pad3);
+        // A gun is held still: at MERCURY_GUN_AIM="x,y", or the middle.
+        int aim_x = 160;
+        int aim_y = 112;
+        if (const char* a = std::getenv("MERCURY_GUN_AIM"); a != nullptr) {
+            std::sscanf(a, "%d,%d", &aim_x, &aim_y);
+        }
+        machine.port2().set_aim(static_cast<std::uint32_t>(aim_x), static_cast<std::uint32_t>(aim_y), true);
         std::printf("port 2: %s\n", machine.port2().describe().c_str());
     }
     // MERCURY_TEAM_PLAYER=1: a Team Player where this game wants one, set
@@ -749,6 +759,38 @@ int run_selftest(const std::filesystem::path& scratch) {
 // The only way to tell whether the game accepts the instrument is to look at
 // the screen it draws, and this is the tool that can take that picture.
 bool g_attach_piano = false;
+
+// --cheat CODE, repeatable, parts joined with a +: put into effect the way the
+// window does - a cartridge patch once, a memory code before every frame.
+std::vector<mercury::core::Cheat> g_cheats;
+
+void patch_cheats(mercury::genesis::Genesis& machine) {
+    for (const auto& cheat : g_cheats) {
+        if (cheat.word && !machine.cheat_is_memory(cheat.address)) {
+            const auto was = machine.cartridge().patch16(cheat.address & ~1u, cheat.value);
+            std::printf("cheat %s: cartridge %06X %04X -> %04X\n", cheat.code.c_str(), cheat.address, was,
+                        cheat.value);
+        }
+    }
+}
+
+void poke_cheats(mercury::genesis::Genesis& machine) {
+    for (const auto& cheat : g_cheats) {
+        if (machine.cheat_is_memory(cheat.address)) {
+            machine.cheat_poke(cheat.address, cheat.value, cheat.word);
+        }
+    }
+}
+
+void report_cheats(mercury::genesis::Genesis& machine) {
+    for (const auto& cheat : g_cheats) {
+        if (machine.cheat_is_memory(cheat.address)) {
+            const auto at = cheat.address & 0xFFFFFE;
+            std::printf("cheat %s: word at %06X holds %04X\n", cheat.code.c_str(), at,
+                        machine.cheat_peek(at, 0xFFFF, true));
+        }
+    }
+}
 // The dump mode's Sega CD audio measure: loudest sample, first audible frame.
 int g_dump_cd_peak = 0;
 int g_dump_cd_first_sound = -1;
@@ -791,6 +833,7 @@ int run_summary(const std::filesystem::path& rom, int frames, const std::filesys
         std::printf("status=LOAD_FAIL\n");
         return 1;
     }
+    patch_cheats(machine);
     if (g_attach_piano) {
         machine.port2().set_kind(mercury::genesis::ControllerPort::Kind::miracle_piano);
     }
@@ -1364,6 +1407,7 @@ int run_summary(const std::filesystem::path& rom, int frames, const std::filesys
             }
         }
         if (auto_input && frame >= input_from) drive_input(frame);
+        if (!g_cheats.empty()) poke_cheats(machine);
         if (!hold_list.empty() && frame >= hold_from) { apply_hold_list(); }
         // Some games finish their first-run setup and then wait on the console's
         // RESET button rather than any pad button - HardBall III prints exactly
@@ -1806,6 +1850,7 @@ std::printf("svp: first bad fetch at PC %04X, last at %04X\n", machine.svp().fir
     if (!shot.empty()) {
         write_bmp24(shot, pixels, width, height, stride);
     }
+    report_cheats(machine);
 
     for (const auto& [opcode, count] : machine.m68k_unimplemented_opcodes()) {
         std::printf("opcode=%04X count=%llu\n", opcode, static_cast<unsigned long long>(count));
@@ -3116,6 +3161,7 @@ int run_play_check(const std::filesystem::path& rom, int frames, const std::file
         std::printf("PLAY|NOLOAD|%s\n", loaded.message.c_str());
         return 1;
     }
+    patch_cheats(machine);
     machine.set_trace_reads(true);
     // START to get through titles and menus, then less and less of it, so a
     // game is not paused half the time; the other buttons and directions in
@@ -3136,8 +3182,10 @@ int run_play_check(const std::filesystem::path& rom, int frames, const std::file
     constexpr int kMenuFrames = 3000;
     char menu_held[2] = {0, 0};
     constexpr int kShots = 6;
-    constexpr int kThumbWide = 160;
-    constexpr int kThumbHigh = 120;
+    // MERCURY_PLAY_BIG=1: pictures large enough to read a score in.
+    const int big = std::getenv("MERCURY_PLAY_BIG") != nullptr ? 2 : 1;
+    const int kThumbWide = 160 * big;
+    const int kThumbHigh = 120 * big;
     constexpr std::size_t kStride = mercury::genesis::Vdp::kMaxWidth * 3;
     std::vector<std::uint8_t> strip(static_cast<std::size_t>(kShots * kThumbWide * kThumbHigh * 3), 0);
     std::size_t step = 0;
@@ -3207,6 +3255,7 @@ int run_play_check(const std::filesystem::path& rom, int frames, const std::file
             }
             turned->run_frame();
         }
+        poke_cheats(machine);
         machine.run_frame();
         // Where each kind of unmeant exception was taken first.
         for (std::size_t i = 0; i < std::size(kUnmeant); ++i) {
@@ -3293,6 +3342,7 @@ int run_play_check(const std::filesystem::path& rom, int frames, const std::file
     if (!out.empty()) {
         write_bmp24(out, strip, kShots * kThumbWide, kThumbHigh, kShots * kThumbWide);
     }
+    report_cheats(machine);
     if (exceptions != 0) {
         std::printf("EXC");
         for (std::size_t i = 0; i < std::size(kUnmeant); ++i) {
@@ -3617,6 +3667,16 @@ int main(int argc, char** argv) {
             selftest = true;
         } else if (arg == "--piano") {
             g_attach_piano = true;
+        } else if (arg == "--cheat" && i + 1 < argc) {
+            for (const auto& piece : mercury::core::split_codes(argv[++i])) {
+                mercury::core::Cheat cheat;
+                std::string error;
+                if (!mercury::core::decode_cheat(piece, mercury::core::CheatFormat::automatic, cheat, error)) {
+                    std::printf("--cheat %s: %s\n", piece.c_str(), error.c_str());
+                    return 2;
+                }
+                g_cheats.push_back(cheat);
+            }
         } else if (arg == "--shot" && i + 1 < argc) {
             shot = argv[++i];
         } else if (arg == "--follow" && i + 1 < argc) {
@@ -3764,6 +3824,11 @@ int main(int argc, char** argv) {
             std::sscanf(a, "%d,%d", &aim_x, &aim_y);
         }
         machine.port2().set_aim(static_cast<std::uint32_t>(aim_x), static_cast<std::uint32_t>(aim_y), true);
+        // MERCURY_GUN_ORIGIN=<n>: where along the line the screen starts, in
+        // H counter steps, to try what a game expects.
+        if (const char* o = std::getenv("MERCURY_GUN_ORIGIN"); o != nullptr && *o != '\0') {
+            machine.port2().set_light_gun_h_offset(static_cast<std::uint32_t>(std::atoi(o)));
+        }
         std::printf("port 2: %s aimed at %d,%d\n", menacer ? "Menacer" : "Justifier", aim_x, aim_y);
     }
     // MERCURY_FORCE_NTSC=1 / MERCURY_FORCE_PAL=1: run the cartridge on the

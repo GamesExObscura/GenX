@@ -155,6 +155,16 @@ class SegaCd {
     }
     [[nodiscard]] const std::vector<std::uint8_t>& prg_ram() const noexcept { return prg_ram_; }
     [[nodiscard]] const std::vector<std::uint8_t>& word_ram() const noexcept { return word_ram_; }
+    // CHEAT CODES FOR THE UNIT'S OWN MEMORY (issue #90). $000000-$07FFFF is
+    // the sub CPU's program RAM at its own addresses, $200000-$23FFFF the word
+    // RAM at the main CPU's. Straight into the memory, whichever CPU has it
+    // just then: a code that only worked while the main CPU held the bus would
+    // come and go with the game's own timing.
+    [[nodiscard]] static constexpr bool cheat_address(std::uint32_t address) noexcept {
+        return address < 0x080000 || (address >= 0x200000 && address < 0x240000);
+    }
+    void cheat_write8(std::uint32_t address, std::uint8_t value) noexcept;
+    [[nodiscard]] std::uint8_t cheat_read8(std::uint32_t address) const noexcept;
     [[nodiscard]] std::string describe() const;
 
     // --- save states -----------------------------------------------------------
@@ -358,6 +368,7 @@ class SegaCd {
     // One 256KB array holds both layouts. In 2M mode it is linear. In 1M mode
     // it is two 128KB banks that are the EVEN and ODD words of that same array
     // - which is how the hardware is wired, so a mode switch moves no data.
+    [[nodiscard]] std::size_t cheat_word_ram_offset(std::uint32_t address) const noexcept;
     [[nodiscard]] static std::uint32_t bank_offset(int bank, std::uint32_t offset) noexcept {
         return ((offset >> 1) << 2) | (static_cast<std::uint32_t>(bank & 1) << 1) | (offset & 1);
     }

@@ -58,6 +58,10 @@ Use dumps of cartridges, discs and consoles you own.
 | 32X | Optional. GenX has its own start-up code. |
 | Sega CD / Mega-CD | **Required**, one per region |
 
+**Master System:** if you have a BIOS file with a game built in, such as Alex
+Kidd in Miracle World, Hang On & Safari Hunt or Sonic The Hedgehog, open it like
+a game.
+
 **32X:**
 - To use the real 32X BIOS, put all three files in one folder and choose it in
   **Configure → BIOS**.

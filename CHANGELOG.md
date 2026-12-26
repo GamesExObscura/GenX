@@ -29,6 +29,18 @@
 
 ### Fixed
 
+- **Master System BIOS files with a built-in game start it** (issues #85, #86
+  and #87): Hang On & Safari Hunt, Sonic The Hedgehog and Alex Kidd in Miracle
+  World stopped at "software error" or at the Sega screen. A BIOS first looks
+  for a cartridge, and GenX showed it its own file in the cartridge slot. A
+  BIOS without a game now shows its "insert a cartridge" screen.
+- **The Best Game Collection** by Hi-Com, the Korean 3-in-1, 8-in-1 and their
+  sister cartridges (issues #88 and #89): the games crashed or were missing
+  from the menu. Their way of switching between games is now supported.
+- **Hang On** could not be started from the Hang On & Safari Hunt cartridge or
+  BIOS, because GenX plugs the Light Phaser in for Safari Hunt and the pad did
+  nothing beside it. Now the pad's directions and button 2 work next to the
+  gun.
 - **Corpse Killer (32X CD)** stayed black after the Sega screen whenever a
   Menacer was plugged in (issue #82), which GenX does by itself for this game.
   The 32X announces that it is ready with a short message; reading the gun kept
@@ -39,8 +51,8 @@
   Killer, Crime Patrol, Mad Dog McCree, Mad Dog II, Who Shot Johnny Rock?, the
   Menacer 6-Game Cartridge and T2: The Arcade Game. A save state made
   after calibrating the gun inside a game keeps that calibration, so do it
-  again there. In Corpse Killer, a narrow strip at the right edge of the
-  picture still counts as off the screen; that is in the game itself.
+  again there. In the 32X version of Corpse Killer the sight stops a little
+  short of the right edge of the picture; that is in the game itself.
 
 ## v1.2.0 (2026-12-24)
 

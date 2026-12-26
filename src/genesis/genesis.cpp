@@ -370,10 +370,10 @@ void Genesis::reset_internal(bool power_on) noexcept {
         m68k_hint_count_ = 0;
         m68k_vint_count_ = 0;
     }
-    // A cartridge that declares battery RAM has it live from power-on. The
-    // $A130F1 register exists to switch it back OUT of the way on carts where
-    // it overlaps ROM - it is not an enable that software must set first, and
-    // treating it as one fails the read-write test games run at boot.
+    // A cartridge that declares battery RAM has it live from power-on, unless
+    // the RAM lies over its ROM: only those have the $A130F1 register, and they
+    // start with the ROM showing (Cartridge::parse_header). Expecting the rest
+    // to switch it on first fails the read-write test games run at boot.
     // Banks start as an identity map, so a cartridge that never touches the
     // mapper behaves exactly as a flat ROM.
     for (std::uint32_t slot = 0; slot < rom_banks_.size(); ++slot) {

@@ -235,6 +235,17 @@ bool Cartridge::plausible(bool any_start) const noexcept {
     return pc_ok && sp_ok;
 }
 
+// Whether the program holds the address of the save memory switch, $A130F1, as
+// an instruction would: a long word on an even address.
+static bool names_sram_switch(const std::vector<std::uint8_t>& rom) noexcept {
+    for (std::size_t at = 0; at + 4 <= rom.size(); at += 2) {
+        if (rom[at] == 0x00 && rom[at + 1] == 0xA1 && rom[at + 2] == 0x30 && rom[at + 3] == 0xF1) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void Cartridge::parse_header() noexcept {
     header_ = RomHeader{};
     if (rom_.size() < kHeaderOffset + 0x100) {
@@ -257,6 +268,14 @@ void Cartridge::parse_header() noexcept {
         header_.has_sram = true;
         header_.sram_start = read_be32(rom_, kHeaderOffset + 0xB4);
         header_.sram_end = read_be32(rom_, kHeaderOffset + 0xB8);
+        // Save memory lying over the cartridge's own ROM: the board starts with
+        // the ROM showing, and the game brings the save memory in through
+        // $A130F1 when it wants it. Sonic Robo Blast 32X adds its whole ROM up
+        // first, and stops on a red screen if part of it is missing (issue
+        // #81). A game that never mentions the register has no such board, and
+        // finds its save memory there from the start: both Triple Plays, whose
+        // ROM leaves the gap for it (rebuild_split_chip_dump).
+        header_.sram_starts_off = rom_.size() > header_.sram_start && names_sram_switch(rom_);
     } else if (constexpr std::size_t kLockOn = 0x200000;
                header_.serial.find("MK-1563") != std::string::npos &&
                rom_.size() >= kLockOn + kHeaderOffset + 0x100 &&

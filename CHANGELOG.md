@@ -29,6 +29,10 @@
 
 ### Fixed
 
+- **Sonic Robo Blast 32X v0.2a** stopped on a red screen (issue #81). It adds
+  up its own ROM first, and GenX had the cartridge's save memory lying over part
+  of it. Save memory that shares its place with ROM now starts switched off, as
+  on a real cartridge, for games that switch it themselves.
 - **Master System BIOS files with a built-in game start it** (issues #85, #86
   and #87): Hang On & Safari Hunt, Sonic The Hedgehog and Alex Kidd in Miracle
   World stopped at "software error" or at the Sega screen. A BIOS first looks

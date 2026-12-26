@@ -115,6 +115,7 @@ SmsCartridgeDevice sms_device_for_rom(const std::vector<std::uint8_t>& rom) noex
             break;
         }
     }
+    device.pad_beside_phaser = crc == 0xE167A561 || crc == 0x91E93385;
     // Gangster Town reads the latch four counter steps earlier than the rest
     // of the library. MEASURED (tests\gangster_edge.ps1): on the name entry
     // screen at 16, the R box drawn at x 120-143 takes shots aimed at 120 to

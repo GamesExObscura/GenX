@@ -426,6 +426,25 @@ int main() {
         check(!gear.japanese_console(), "Region Europe: export");
     }
 
+    // --- Hang-On / Safari Hunt: the pad answers beside the gun -------------
+    {
+        SystemControl control;
+        control.reset();
+        control.set_peripheral(SmsPeripheral::light_phaser);
+        control.set_phaser(100, 80, false, false);
+        int latch = -1;
+        // Left (bit 2) and button 2 (bit 5) held on the pad, port 2 idle.
+        check(control.read_controller(false, 0xDB, 0, 0, latch) == 0xFF,
+              "a gun game: the pad's lines all read high");
+        control.set_pad_beside_phaser(true);
+        check(control.read_controller(false, 0xDB, 0, 0, latch) == 0xDB,
+              "Hang-On / Safari Hunt: left and button 2 come through");
+        check(control.read_controller(false, 0xCB, 0, 0, latch) == 0xDB,
+              "... but TL is the gun's trigger, not the pad's button 1");
+        control.set_phaser(100, 80, false, true);
+        check(control.read_controller(false, 0xFF, 0, 0, latch) == 0xEF, "... and the trigger still pulls it");
+    }
+
     // --- The pad is untouched --------------------------------------------
     {
         SystemControl control;

@@ -29,6 +29,12 @@ struct SmsCartridgeDevice {
     // delay between the beam passing the sight and the latch, in counter
     // steps. Most games are made for 20; two expect 16.
     int phaser_x_offset = 20;
+    // One ROM with a gun game and a pad game in it: Hang-On / Safari Hunt, the
+    // cartridge and the BIOS (issue #86). Its first screen starts Hang-On with
+    // the pad's button 2 and Safari Hunt with the gun's trigger, so with the
+    // gun in, the pad's directions and button 2 still answer. A player would
+    // swap the plug over; nothing in Safari Hunt reads those lines.
+    bool pad_beside_phaser = false;
     // Made for a European 50Hz console and refusing a 60Hz one in code (issue
     // #12): run it on PAL timing. The header can't say so - "export" covers
     // both.

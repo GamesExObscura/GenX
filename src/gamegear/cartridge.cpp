@@ -46,11 +46,40 @@ constexpr KoreanCartridge kKoreanCartridges[] = {
     {0xC76601E0, Cartridge::MapperKind::multi_4x8k},   // Game Mo-eumjip 188 Hap (v1)
     // Not Korean, but known the same way: no header names its board.
     {0xA67F2A5C, Cartridge::MapperKind::four_pak},     // 4 PAK All Action (Australia) (issue #63)
+    // Hi-Com's "The Best Game Collection" cartridges. The first two were run
+    // here (issues #88, #89); the other CRCs are from MAME's software list,
+    // which puts all nine on the same board.
+    {0x98AF0236, Cartridge::MapperKind::hicom},        // 3 in 1 (A): Hang On, Pit Pot, Spy vs Spy
+    {0xFBA94148, Cartridge::MapperKind::hicom},        // 8 in 1 (A)
+    {0x8333C86E, Cartridge::MapperKind::hicom},        // 8 in 1 (B)
+    {0x00E9809F, Cartridge::MapperKind::hicom},        // 8 in 1 (C)
+    {0x6EBFE1C3, Cartridge::MapperKind::hicom},        // 3 in 1: Great Baseball, Great Soccer, Super Tennis
+    {0x81A36A4F, Cartridge::MapperKind::hicom},        // 3 in 1: Teddy Boy Blues, Pit Pot, Astro Flash
+    {0x8D2D695D, Cartridge::MapperKind::hicom},        // 3 in 1: Teddy Boy Blues, Great Soccer, Comical Machine Gun Joe
+    {0x82C09B57, Cartridge::MapperKind::hicom},        // 3 in 1: Ghost House, Teddy Boy Blues, Seishun Scandal
+    {0x4088EEB4, Cartridge::MapperKind::hicom},        // 3 in 1: Satellite-7, Great Baseball, Seishun Scandal
+};
+
+// THE MASTER SYSTEM'S OWN ROM, by CRC32 (issues #85, #86, #87). The console
+// starts from this chip, not from the cartridge: its program copies itself to
+// RAM, switches the chip off and each slot on in turn with port $3E, looks for
+// "TMR SEGA" there, and either starts what it finds or switches itself back on
+// and plays its built-in game. CRCs from MAME's Master System driver.
+constexpr std::uint32_t kConsoleRoms[] = {
+    0x0072ED54,  // v1.3 (USA, Europe), no game
+    0xB3D854F8,  // v2.0 (Europe), no game
+    0x48D44A13,  // v2.1 (Japan), no game
+    0x91E93385,  // v2.4, Hang On and Safari Hunt
+    0x8EDF7AC6,  // v3.4, Hang On
+    0xE79BB689,  // v4.4, Missile Defense 3-D
+    0xCF4A09EA,  // Alex Kidd in Miracle World (USA, Europe, Brazil)
+    0x9C5BAD91,  // Alex Kidd in Miracle World (Korea)
+    0x81C3476B,  // Sonic the Hedgehog (Europe, Brazil)
 };
 
 constexpr const char* kMapperNames[] = {
     "sega", "codemasters", "korean_a000", "korean_16k", "msx_16k", "janggun", "msx", "msx_nemesis", "multi_4x8k",
-    "four_pak",
+    "four_pak", "hicom",
 };
 
 // Janggun's reversed banks: bit 7 swaps with bit 0, 6 with 1, and so on.
@@ -84,6 +113,15 @@ bool Cartridge::mapper_from_name(const char* name, MapperKind& kind) noexcept {
     for (std::size_t index = 0; index < std::size(kMapperNames); ++index) {
         if (std::strcmp(name, kMapperNames[index]) == 0) {
             kind = static_cast<MapperKind>(index);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Cartridge::is_console_rom(std::uint32_t crc) noexcept {
+    for (const auto known : kConsoleRoms) {
+        if (known == crc) {
             return true;
         }
     }
@@ -203,6 +241,7 @@ void Cartridge::adopt_game(mercury::core::RomImage image) {
     if (MapperKind forced{}; mapper_from_name(std::getenv("MERCURY_SMS_MAPPER"), forced)) {
         kind_ = forced;
     }
+    console_rom_ = !rom_.empty() && is_console_rom(crc32(rom_.bytes.data(), rom_.bytes.size()));
     uses_serial_eeprom_ = !rom_.empty() && detect_serial_eeprom(rom_);
     codemasters_checksum_ =
         kind_ == MapperKind::codemasters
@@ -231,6 +270,7 @@ void Cartridge::reset() {
     // battery-backed save RAM, which survives a power cycle. The same goes for
     // the EEPROM's words, which live in it; only the chip's logic restarts.
     reset_eeprom_logic();
+    console_rom_off_ = false;
     // The 16KB Korean mappers power up with page 0 at $8000 rather than
     // the Sega mapper's page 2 (and Wonder Kid with page 0 at $4000 too).
     switch (kind_) {
@@ -261,6 +301,10 @@ void Cartridge::reset_korean_windows() noexcept {
         // instructions write $3FFE, and it sets all three before it reads
         // the other two.
         korean_pages_ = {0, 1, 2, 3, 4, 5};
+    }
+    if (kind_ == MapperKind::hicom) {
+        // The menu's 32KB, and its first 16KB again at $8000.
+        korean_pages_ = {0, 1, 2, 3, 0, 1};
     }
 }
 
@@ -303,7 +347,7 @@ std::uint8_t Cartridge::read(std::uint16_t address) const noexcept {
             return read_xterminator(address);
         }
     }
-    if (rom_.empty()) {
+    if (rom_.empty() || console_rom_off_) {
         return 0xFF;
     }
 
@@ -517,6 +561,16 @@ bool Cartridge::write_korean(std::uint16_t address, std::uint8_t value) noexcept
             }
             return true;
         }
+        case MapperKind::hicom:
+            // Bank n of 32KB at $0000. $8000 stays the menu's first 16KB: each
+            // game's reset jumps in there, to code that writes 0 here and so
+            // brings the menu back.
+            if (address == 0xFFFF) {
+                for (unsigned page = 0; page < 4; ++page) {
+                    pages[page] = static_cast<std::uint16_t>(value * 4u + page);
+                }
+            }
+            return true;
         default:
             return false;
     }

@@ -63,6 +63,7 @@ mercury::core::RomLoadResult GameGear::load_rom(const std::filesystem::path& pat
     system_control_.set_tx_holding_register(wants_tx_holding_register(result.image.bytes));
     system_control_.set_peripheral(cartridge_device_.peripheral);
     system_control_.set_phaser_x_offset(cartridge_device_.phaser_x_offset);
+    system_control_.set_pad_beside_phaser(cartridge_device_.pad_beside_phaser);
     // A European-only Master System cartridge gets a 50Hz console; every other
     // cartridge, and every Game Gear one, the 60Hz machine as before. Set
     // after the reset, which starts the frame at line 0 either way.
@@ -94,6 +95,7 @@ mercury::core::RomLoadResult GameGear::insert_game(const std::filesystem::path& 
     system_control_.set_tx_holding_register(wants_tx_holding_register(result.image.bytes));
     system_control_.set_peripheral(cartridge_device_.peripheral);
     system_control_.set_phaser_x_offset(cartridge_device_.phaser_x_offset);
+    system_control_.set_pad_beside_phaser(cartridge_device_.pad_beside_phaser);
     apply_region();
     return result;
 }

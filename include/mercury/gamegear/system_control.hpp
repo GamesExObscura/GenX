@@ -61,6 +61,7 @@ public:
     void set_peripheral(SmsPeripheral peripheral) noexcept { peripheral_ = peripheral; }
     [[nodiscard]] SmsPeripheral peripheral() const noexcept { return peripheral_; }
     void set_phaser_x_offset(int offset) noexcept { phaser_x_offset_ = offset; }
+    void set_pad_beside_phaser(bool on) noexcept { pad_beside_phaser_ = on; }
     // Where the Light Phaser points, in pixels of the 256x192 picture, and the
     // trigger. Off screen, the sensor sees nothing.
     void set_phaser(int x, int y, bool on_screen, bool trigger) noexcept {
@@ -361,6 +362,7 @@ private:
     // set_peripheral), then the state it keeps between reads (reset).
     SmsPeripheral peripheral_ = SmsPeripheral::control_pad;
     int phaser_x_offset_ = 20;
+    bool pad_beside_phaser_ = false;
     int phaser_x_ = 0;
     int phaser_y_ = 0;
     bool phaser_on_screen_ = false;

@@ -67,11 +67,12 @@ public:
         msx_nemesis,
         multi_4x8k,
         four_pak,
+        hicom,
     };
     // The kinds that read through korean_pages_ rather than mapper_.
     [[nodiscard]] static bool uses_8k_windows(MapperKind kind) noexcept {
         return kind == MapperKind::janggun || kind == MapperKind::msx || kind == MapperKind::msx_nemesis ||
-               kind == MapperKind::multi_4x8k || kind == MapperKind::four_pak;
+               kind == MapperKind::multi_4x8k || kind == MapperKind::four_pak || kind == MapperKind::hicom;
     }
 
     bool load(mercury::core::RomImage image);
@@ -168,6 +169,31 @@ private:
     // MERCURY_SMS_MAPPER's value (the names mapper_name gives), or false.
     [[nodiscard]] static bool mapper_from_name(const char* name, MapperKind& kind) noexcept;
 
+    // A MASTER SYSTEM'S OWN ROM loaded as if it were a cartridge (issues #85,
+    // #86, #87). It is the console's built-in program with a game in it, and
+    // the first thing it does is switch itself off and look in the slots. With
+    // nothing modelling that it found itself in the cartridge slot: the check
+    // failed ("SOFTWARE ERROR") or passed and started it again for ever. So
+    // while port $3E bit 3 is set, this ROM is off the bus and every slot is
+    // empty. A cartridge, whatever it writes to $3E, is never affected.
+    [[nodiscard]] static bool is_console_rom(std::uint32_t crc) noexcept;
+    [[nodiscard]] bool has_console_rom() const noexcept { return console_rom_; }
+    [[nodiscard]] bool console_rom_off() const noexcept { return console_rom_off_; }
+    void write_memory_control(std::uint8_t value) noexcept {
+        console_rom_off_ = console_rom_ && (value & 0x08) != 0;
+    }
+    // Only a console ROM's states carry this, so every cartridge's state keeps
+    // its shape.
+    template <typename Archive>
+    void visit_console_rom_state(Archive& ar) {
+        ar(console_rom_off_);
+    }
+    // For the tests: treat the loaded ROM as a console's own.
+    void force_console_rom() noexcept {
+        console_rom_ = true;
+        reset();
+    }
+
     // X-TERMINATOR (issue #62): a Game Gear cheat device. The game cartridge
     // plugs into the top of it and it plugs into the console. Loading its own
     // 8KB program (found by CRC) puts it in front of an empty slot;
@@ -236,6 +262,9 @@ private:
     // $FFFC bit 3: the chip answers at $8000.
     bool eeprom_selected_ = false;
     std::uint16_t codemasters_checksum_ = 0;
+    // The Master System's own ROM, and whether port $3E has it switched off.
+    bool console_rom_ = false;
+    bool console_rom_off_ = false;
     // 8KB Korean mappers: the value last written for each window $0000,
     // $2000, $4000, $6000, $8000, $A000. The ROM page is that value modulo
     // the ROM's 8KB page count, worked out on every read, so any value is

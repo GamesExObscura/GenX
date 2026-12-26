@@ -268,6 +268,102 @@ void test_four_pak() {
     check_byte("4PAK: reset puts bank 0 back at $0000", cart.read(0x0000), 0);
 }
 
+// Hi-Com's 3-in-1 and 8-in-1 (issues #88, #89): $FFFF is the 32KB bank at
+// $0000, and $8000 stays the menu's first 16KB.
+void test_hicom() {
+    for (const std::uint32_t crc : {0x98AF0236u, 0xFBA94148u, 0x8333C86Eu, 0x00E9809Fu, 0x6EBFE1C3u, 0x81A36A4Fu,
+                                    0x8D2D695Du, 0x82C09B57u, 0x4088EEB4u}) {
+        char what[64];
+        std::snprintf(what, sizeof what, "CRC %08X is the Hi-Com board", static_cast<unsigned>(crc));
+        check(what, Cartridge::korean_mapper_for_crc(crc) == Kind::hicom);
+    }
+    Kind kind{};
+    check("the name hicom is understood", Cartridge::mapper_from_name("hicom", kind) && kind == Kind::hicom);
+
+    auto cart = cartridge_with(Kind::hicom);
+    check_byte("Hi-Com power-on: $0000 is the menu", cart.read(0x0000), 0);
+    check_byte("Hi-Com power-on: ...all 32KB of it", cart.read(0x6000), 3);
+    check_byte("Hi-Com power-on: $8000 is the first 16KB again", cart.read(0x8000), 0);
+    check_byte("Hi-Com power-on: ...both halves", cart.read(0xA000), 1);
+    cart.write(0xFFFF, 0x03);
+    check_byte("Hi-Com: $FFFF=3 puts 32KB bank 3 at $0000 (no fixed 1KB)", cart.read(0x0000), 12);
+    check_byte("Hi-Com: ...the whole 32KB", cart.read(0x6000), 15);
+    check_byte("Hi-Com: $8000 still reads the menu", cart.read(0x8000), 0);
+    cart.write(0xFFFE, 0x05);
+    cart.write(0xFFFD, 0x05);
+    cart.write(0xFFFC, 0x08);
+    cart.write(0x8000, 0x05);
+    check_byte("Hi-Com: nothing else switches ($0000)", cart.read(0x0000), 12);
+    check_byte("Hi-Com: ... ($4000)", cart.read(0x4000), 14);
+    check_byte("Hi-Com: ... ($8000)", cart.read(0x8000), 0);
+    cart.write(0xFFFF, 0x13);
+    check_byte("Hi-Com: a bank past the end wraps round the ROM", cart.read(0x0000), 12);
+
+    std::vector<std::uint8_t> blob;
+    mercury::core::StateWriter writer(blob);
+    cart.visit_state(writer);
+    cart.visit_korean_state(writer);
+    auto copy = cartridge_with(Kind::hicom);
+    mercury::core::StateReader reader(blob.data(), blob.size());
+    copy.visit_state(reader);
+    copy.visit_korean_state(reader);
+    check("Hi-Com: state read back cleanly", reader.ok());
+    check_byte("Hi-Com: the state brings the bank back", copy.read(0x4000), 14);
+    cart.reset();
+    check_byte("Hi-Com: reset brings the menu back", cart.read(0x0000), 0);
+}
+
+// The Master System's own ROM (issues #85, #86, #87): port $3E bit 3 takes it
+// off the bus, and nothing is in the slots behind it.
+void test_console_rom() {
+    for (const std::uint32_t crc : {0x0072ED54u, 0xB3D854F8u, 0x48D44A13u, 0x91E93385u, 0x8EDF7AC6u, 0xE79BB689u,
+                                    0xCF4A09EAu, 0x9C5BAD91u, 0x81C3476Bu}) {
+        char what[64];
+        std::snprintf(what, sizeof what, "CRC %08X is a console's own ROM", static_cast<unsigned>(crc));
+        check(what, Cartridge::is_console_rom(crc));
+    }
+    check("CRC 0 is not", !Cartridge::is_console_rom(0));
+
+    Cartridge cart;
+    cart.load(make_rom());
+    cart.write_memory_control(0xEB);
+    check("a cartridge is not a console ROM", !cart.has_console_rom());
+    check_byte("a cartridge stays put whatever $3E says ($4000)", cart.read(0x4000), 2);
+    cart.write_memory_control(0xFF);
+    check_byte("a cartridge stays put with every bit set ($0000)", cart.read(0x0000), 0);
+
+    cart.force_console_rom();
+    check_byte("console ROM: there at power-on", cart.read(0x4000), 2);
+    // The writes the Hang On and Sonic BIOSes make, in order.
+    cart.write_memory_control(0xEB);
+    check_byte("console ROM: $EB, everything off", cart.read(0x4000), 0xFF);
+    cart.write_memory_control(0xCB);
+    check_byte("console ROM: $CB, card slot on, and it is empty", cart.read(0x7FF0), 0xFF);
+    cart.write_memory_control(0xAB);
+    check_byte("console ROM: $AB, cartridge slot on, and it is empty", cart.read(0x7FF0), 0xFF);
+
+    std::vector<std::uint8_t> blob;
+    mercury::core::StateWriter writer(blob);
+    cart.visit_state(writer);
+    cart.visit_console_rom_state(writer);
+    Cartridge copy;
+    copy.load(make_rom());
+    copy.force_console_rom();
+    mercury::core::StateReader reader(blob.data(), blob.size());
+    copy.visit_state(reader);
+    copy.visit_console_rom_state(reader);
+    check("console ROM: state read back cleanly", reader.ok());
+    check_byte("console ROM: the state remembers it was off", copy.read(0x4000), 0xFF);
+
+    cart.write(0xFFFF, 0x07);
+    cart.write_memory_control(0xE3);
+    check_byte("console ROM: $E3 switches it back on", cart.read(0x4000), 2);
+    check_byte("console ROM: its bank registers were listening", cart.read(0x8000), 14);
+    cart.write_memory_control(0xEB);
+    cart.reset();
+    check_byte("console ROM: on again after a reset", cart.read(0x4000), 2);
+}
+
 void test_sega_unchanged() {
     Cartridge cart;
     cart.load(make_rom());
@@ -291,6 +387,8 @@ int main() {
     test_msx_nemesis();
     test_multi_4x8k();
     test_four_pak();
+    test_hicom();
+    test_console_rom();
     test_sega_unchanged();
     std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;

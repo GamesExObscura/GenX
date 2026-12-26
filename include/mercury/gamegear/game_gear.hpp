@@ -131,6 +131,10 @@ private:
         if (cartridge_.has_xterminator()) {
             cartridge_.visit_xterminator_state(ar);
         }
+        // Likewise the Master System's own ROM (issues #85-#87).
+        if (cartridge_.has_console_rom()) {
+            cartridge_.visit_console_rom_state(ar);
+        }
     }
 
     // The device this cartridge was made for (a Master System Light Phaser or

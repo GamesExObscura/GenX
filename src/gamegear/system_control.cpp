@@ -66,7 +66,8 @@ std::uint8_t SystemControl::read_controller(bool port_b, std::uint8_t value,
             if (!port_b) {
                 // Port 1's lines on $DC: no directions and no TR on a gun, so
                 // they all read high; the trigger is TL. Bits 6-7 are port 2.
-                value = static_cast<std::uint8_t>((value & 0xC0) | 0x3F);
+                // (Unless the ROM has a pad game in it as well.)
+                value = static_cast<std::uint8_t>(value | (pad_beside_phaser_ ? 0x10 : 0x3F));
                 if (phaser_trigger_) {
                     value &= static_cast<std::uint8_t>(~0x10);
                 }

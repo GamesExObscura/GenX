@@ -174,6 +174,11 @@ void GameGearBus::out(std::uint8_t port, std::uint8_t value) noexcept {
         case 0x06:
             system_control_->write_port(port, value);
             break;
+        case 0x3E:
+            // The Master System's memory control: a bit per slot, set = off.
+            // Only the console's own ROM acts on it here.
+            cartridge_->write_memory_control(value);
+            break;
         case 0x3F:
             // The Master System's I/O control: TH/TR direction and level for
             // both controller ports. A paddle reads TH from it, and a Light

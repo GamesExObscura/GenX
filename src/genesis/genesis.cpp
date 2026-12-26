@@ -227,7 +227,7 @@ constexpr std::array<MenuMulticart, 2> kMenuMulticarts{{
 // position read back from the game's memory.
 struct MenacerGame {
     std::string_view title;
-    ControllerPort::GunAlignment alignment;  // start, step, lines, jump
+    ControllerPort::GunAlignment alignment;  // start, step, lines, jump, straight
 };
 constexpr std::array<MenacerGame, 7> kMenacerGames{{
     {"MENACER", {186, 2255, 0, 0}},
@@ -235,7 +235,7 @@ constexpr std::array<MenacerGame, 7> kMenacerGames{{
     // Issue #83. The whole right-hand strip past pixel 262 reads as "not on the
     // screen": the game's own table is cut short there, and its calibration
     // screen does not change that.
-    {"CORPSE KILLER", {146, 2250, -8, 0}},
+    {"CORPSE KILLER", {146, 2250, -8, 0, true}},
     {"CRIME PATROL", {132, 2133, 0, 0}},
     {"MAD DOG II", {148, 2130, 19, 0}},
     // The one that runs 256 wide, where the counter's blanking jump comes

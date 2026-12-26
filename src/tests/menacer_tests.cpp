@@ -9,6 +9,8 @@
 
 #include "mercury/genesis/genesis.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -149,6 +151,22 @@ int main() {
         check(port.light_gun_h(false) == 64, "a calibration tool can put a fixed origin in its place");
         port.set_light_gun_h_offset(ControllerPort::kOwnAlignment);
         check(port.light_gun_h(false) == 48, "and hand it back to the game's own rule");
+    }
+    {
+        // Corpse Killer's table carries straight on over the counter's jump:
+        // in the plain Sega CD version, 256 wide, a quarter of the picture
+        // lies beyond it (issue #83).
+        auto machine = std::make_unique<Genesis>();
+        check(load(*machine, "CORPSE KILLER"), "a title with Corpse Killer's rule loads");
+        auto& port = machine->port2();
+        port.set_kind(Kind::menacer);
+        int worst = 0;
+        for (int x = 0; x < 256; ++x) {
+            port.set_aim(static_cast<std::uint32_t>(x), 100, true);
+            const double back = static_cast<int>(port.light_gun_h(false)) * 2.25 - 146;
+            worst = std::max(worst, std::abs(static_cast<int>(std::lround(back)) - x));
+        }
+        check(worst <= 2, "Corpse Killer: every aim across the narrow picture comes back within two pixels");
     }
     {
         // Swapping cartridges takes the last game's rule out again.

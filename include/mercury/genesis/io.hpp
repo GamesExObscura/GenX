@@ -148,6 +148,9 @@ public:
                 return (pixel * 1000u + rule.step / 2u) / rule.step;
             };
             index = step_for(aim + rule.start);
+            if (rule.straight) {
+                return std::min(index, 0xFFu);
+            }
             if (index > last && rule.jump != 0) {
                 // The line ends where this game's picture does: no wrapping.
                 index = std::min(step_for(aim + rule.start - rule.jump), steps - 1u);
@@ -180,6 +183,10 @@ public:
         std::int32_t lines = 0;
         // Pixels a game adds on the far side of the counter's blanking jump.
         std::uint32_t jump = 0;
+        // The game's table takes no notice of that jump: it carries on with the
+        // numbers the counter skips and calls the ones after it "not on the
+        // screen". Such a game is handed the numbers it knows.
+        bool straight = false;
     };
     // Genesis sets the running game's own (kMenacerGames). Until then, and for a
     // game that has not been measured, this is Corpse Killer's rule across the

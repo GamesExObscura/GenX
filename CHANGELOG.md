@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.2.2 (unreleased)
+
+### Fixed
+
+- **Sega CD games: sound effects were drowned out by the music** (reported in
+  issue #90, in Popful Mail). Music from the disc and the Sega CD's own sound
+  chip was mixed about four times too loud against the Genesis's sound chips,
+  where many games keep their effects. Now the effects can be heard over the
+  music in all Sega CD games, and the discs are closer to each other in
+  volume. Genesis and 32X cartridges sound as before. A recording of a Sega CD
+  game (**Tools**) has the new balance too, and is quieter than before.
+
 ## v1.2.1 (2026-12-26)
 
 ### Added

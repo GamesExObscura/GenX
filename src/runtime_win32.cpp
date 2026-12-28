@@ -3470,11 +3470,20 @@ void collect_audio_genesis(RuntimeState& state) {
     // hardware the adapter's output and the Mega Drive's are summed at
     // comparable level, and a cartridge that uses only one of them should not
     // be quieter than one that uses the other.
+    //
+    // With a CD unit running, both go in at a quarter of that and the output
+    // level makes up for it: see kSegaCdLevel. Not with a Miracle Piano
+    // plugged in, which keeps the plain mix at the plain level (below).
+    const bool piano_plugged =
+        state.genesis.port2().kind() == mercury::genesis::ControllerPort::Kind::miracle_piano;
+    const bool cd_mix = state.genesis.cd_unit_active() && !piano_plugged;
     auto& pwm = state.genesis.thirtytwox().adapter().pwm();
     const auto& pwm_samples = pwm.sample_buffer();
     if (!pwm_samples.empty()) {
-        const auto scale_pwm = [&state](std::int16_t sample) {
-            return state.mute_pwm ? 0 : (static_cast<int>(sample) * 3) / 4;
+        const auto scale_pwm = [&state, cd_mix](std::int16_t sample) {
+            return state.mute_pwm ? 0
+                   : cd_mix       ? mercury::core::beside_chips(sample)
+                                  : (static_cast<int>(sample) * 3) / 4;
         };
         const auto shared = std::min(mixed.size(), pwm_samples.size());
         for (std::size_t i = 0; i < shared; ++i) {
@@ -3489,15 +3498,18 @@ void collect_audio_genesis(RuntimeState& state) {
 
     // The Sega CD: its PCM chip and the disc's own audio tracks, already
     // mixed together at the output rate, stereo. Folded to mono like
-    // everything else here and weighted like the FM - a CD game's music is
-    // very often ONLY the disc's audio track, so it must not sit under the
-    // Mega Drive's chips. A disc under a cartridge (Mode 1) plays the same way.
+    // everything else here. A game's effects are often on the Mega Drive's
+    // chips while its music is here, so the balance between the two is what
+    // decides whether the effects can be heard over the music. A disc under a
+    // cartridge (Mode 1) plays the same way.
     if (state.genesis.cd_unit_active()) {
         auto& cd = state.genesis.segacd();
         const auto& cd_samples = cd.audio();
         const std::size_t frames = cd_samples.size() / 2;
-        const auto scale_cd = [&state](int left, int right) {
-            return state.mute_cd ? 0 : (((left + right) / 2) * 3) / 4;
+        const auto scale_cd = [&state, cd_mix](int left, int right) {
+            return state.mute_cd ? 0
+                   : cd_mix      ? mercury::core::beside_chips(left, right)
+                                 : (((left + right) / 2) * 3) / 4;
         };
         const auto shared = std::min(mixed.size(), frames);
         for (std::size_t i = 0; i < shared; ++i) {
@@ -3532,14 +3544,12 @@ void collect_audio_genesis(RuntimeState& state) {
     // over the library the two were 23 dB apart, so a volume set for one was
     // wrong for the other. The piano has a volume of its own that was set
     // against the game's sound by ear, so with one plugged in nothing moves.
-    const bool piano_plugged =
-        state.genesis.port2().kind() == mercury::genesis::ControllerPort::Kind::miracle_piano;
     // (A 32X game switches the adapter on before it makes any sound.)
-    const bool sampled_sound =
-        state.genesis.cd_unit_active() || state.genesis.thirtytwox().adapter().enabled();
-    state.genesis_level.set_gain(piano_plugged   ? 1.0
-                                 : sampled_sound ? mercury::core::kSegaCdOr32xLevel
-                                                 : mercury::core::kMegaDriveLevel);
+    state.genesis_level.set_gain(piano_plugged ? 1.0
+                                 : cd_mix      ? mercury::core::kSegaCdLevel
+                                 : state.genesis.thirtytwox().adapter().enabled()
+                                     ? mercury::core::k32xLevel
+                                     : mercury::core::kMegaDriveLevel);
     state.genesis_level.process(mixed);
     for (const auto sample : mixed) {
         state.genesis_loudest = (std::max)(state.genesis_loudest, std::abs(static_cast<int>(sample)));

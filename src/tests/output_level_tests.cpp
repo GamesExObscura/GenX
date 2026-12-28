@@ -117,9 +117,10 @@ void test_reset() {
     check("a new game starts from silence", loudest(quiet) == 0 && level.reduction() == 1.0);
 }
 
-// Issue #90: the CD unit's sound against the Mega Drive's own chips.
-void test_sega_cd_balance() {
+// Issue #90: the CD unit's and the 32X's sound against the Mega Drive's own.
+void test_sampled_sound_balance() {
     using mercury::core::beside_chips;
+    using mercury::core::kMegaDriveLevel;
     using mercury::core::kSegaCdLevel;
     check("silence stays silence", beside_chips(0) == 0 && beside_chips(0, 0) == 0);
     bool close = true;
@@ -136,10 +137,14 @@ void test_sega_cd_balance() {
     // three quarters; a disc's track can be all of 16 bits.
     const double voice = 16336.0 / 6.0 * 3.0 / 4.0;
     const double against = beside_chips(32767) / voice;
-    check("a disc's track is at most two to four times one FM voice", against >= 2.0 && against <= 4.0);
-    // And the disc is not much quieter than it was: 3/4 at a level of 2.5.
-    const double change = 20.0 * std::log10(beside_chips(32767) * kSegaCdLevel / (32767 * 0.75 * 2.5));
-    check("a disc's music is within 2 dB of what it was", std::abs(change) < 2.0);
+    check("a disc's track or the 32X is at most two to four times one FM voice",
+          against >= 2.0 && against <= 4.0);
+    // And they are not much quieter than they were: 3/4 at a level of 2.5.
+    const auto change = [](double level) {
+        return 20.0 * std::log10(beside_chips(32767) * level / (32767 * 0.75 * 2.5));
+    };
+    check("a disc's music is within 2 dB of what it was", std::abs(change(kSegaCdLevel)) < 2.0);
+    check("a 32X's sound is within 5 dB of what it was", std::abs(change(kMegaDriveLevel)) < 5.0);
 }
 
 }  // namespace
@@ -150,7 +155,7 @@ int main() {
     test_one_spike();
     test_blocks_do_not_matter();
     test_reset();
-    test_sega_cd_balance();
+    test_sampled_sound_balance();
     if (failures == 0) {
         std::printf("output_level_tests: all checks passed\n");
         return 0;

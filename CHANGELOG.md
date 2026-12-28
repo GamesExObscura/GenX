@@ -4,13 +4,18 @@
 
 ### Fixed
 
-- **Sega CD games: sound effects were drowned out by the music** (reported in
-  issue #90, in Popful Mail). Music from the disc and the Sega CD's own sound
-  chip was mixed about four times too loud against the Genesis's sound chips,
-  where many games keep their effects. Now the effects can be heard over the
-  music in all Sega CD games, and the discs are closer to each other in
-  volume. Genesis and 32X cartridges sound as before. A recording of a Sega CD
-  game (**Tools**) has the new balance too, and is quieter than before.
+- **Sega CD and 32X games: sound effects were drowned out by the music**
+  (reported in issue #90, in Popful Mail). Sound from the disc, from the Sega
+  CD's own sound chip and from the 32X was mixed about four times too loud
+  against the Genesis's sound chips, where many games keep their effects. Now
+  the two sides are in balance in all of these games.
+- **Ten 32X games were much too quiet**, among them Virtua Racing Deluxe, NFL
+  Quarterback Club, Pitfall and BC Racers. They play everything on the
+  Genesis's own sound chips, and v1.2.1 turned those up less with a 32X than
+  without. They are now as loud as Genesis games. 32X games that do use the
+  32X's sound are up to 4 dB quieter than in v1.2.1.
+- Recordings (**Tools**) of Sega CD and 32X games have the new balance too, and
+  are quieter than before. Genesis cartridges sound as before.
 
 ## v1.2.1 (2026-12-26)
 

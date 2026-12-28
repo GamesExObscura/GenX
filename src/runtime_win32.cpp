@@ -3466,24 +3466,20 @@ void collect_audio_genesis(RuntimeState& state) {
     // this out of the mix is the difference between the game having sound and
     // running silent.
     //
-    // Already at the output rate, mixed at the same weight as the FM: on the
-    // hardware the adapter's output and the Mega Drive's are summed at
-    // comparable level, and a cartridge that uses only one of them should not
-    // be quieter than one that uses the other.
-    //
-    // With a CD unit running, both go in at a quarter of that and the output
-    // level makes up for it: see kSegaCdLevel. Not with a Miracle Piano
-    // plugged in, which keeps the plain mix at the plain level (below).
+    // Already at the output rate. This and the Sega CD's sound reach full
+    // scale far more easily than the FM does, so they go in at a quarter of its
+    // weight and the output level makes up for it: see beside_chips. Not with
+    // a Miracle Piano plugged in, which keeps the plain mix at the plain level
+    // (below).
     const bool piano_plugged =
         state.genesis.port2().kind() == mercury::genesis::ControllerPort::Kind::miracle_piano;
-    const bool cd_mix = state.genesis.cd_unit_active() && !piano_plugged;
     auto& pwm = state.genesis.thirtytwox().adapter().pwm();
     const auto& pwm_samples = pwm.sample_buffer();
     if (!pwm_samples.empty()) {
-        const auto scale_pwm = [&state, cd_mix](std::int16_t sample) {
-            return state.mute_pwm ? 0
-                   : cd_mix       ? mercury::core::beside_chips(sample)
-                                  : (static_cast<int>(sample) * 3) / 4;
+        const auto scale_pwm = [&state, piano_plugged](std::int16_t sample) {
+            return state.mute_pwm  ? 0
+                   : piano_plugged ? (static_cast<int>(sample) * 3) / 4
+                                   : mercury::core::beside_chips(sample);
         };
         const auto shared = std::min(mixed.size(), pwm_samples.size());
         for (std::size_t i = 0; i < shared; ++i) {
@@ -3506,10 +3502,10 @@ void collect_audio_genesis(RuntimeState& state) {
         auto& cd = state.genesis.segacd();
         const auto& cd_samples = cd.audio();
         const std::size_t frames = cd_samples.size() / 2;
-        const auto scale_cd = [&state, cd_mix](int left, int right) {
-            return state.mute_cd ? 0
-                   : cd_mix      ? mercury::core::beside_chips(left, right)
-                                 : (((left + right) / 2) * 3) / 4;
+        const auto scale_cd = [&state, piano_plugged](int left, int right) {
+            return state.mute_cd   ? 0
+                   : piano_plugged ? (((left + right) / 2) * 3) / 4
+                                   : mercury::core::beside_chips(left, right);
         };
         const auto shared = std::min(mixed.size(), frames);
         for (std::size_t i = 0; i < shared; ++i) {
@@ -3544,12 +3540,9 @@ void collect_audio_genesis(RuntimeState& state) {
     // over the library the two were 23 dB apart, so a volume set for one was
     // wrong for the other. The piano has a volume of its own that was set
     // against the game's sound by ear, so with one plugged in nothing moves.
-    // (A 32X game switches the adapter on before it makes any sound.)
-    state.genesis_level.set_gain(piano_plugged ? 1.0
-                                 : cd_mix      ? mercury::core::kSegaCdLevel
-                                 : state.genesis.thirtytwox().adapter().enabled()
-                                     ? mercury::core::k32xLevel
-                                     : mercury::core::kMegaDriveLevel);
+    state.genesis_level.set_gain(piano_plugged                    ? 1.0
+                                 : state.genesis.cd_unit_active() ? mercury::core::kSegaCdLevel
+                                                                  : mercury::core::kMegaDriveLevel);
     state.genesis_level.process(mixed);
     for (const auto sample : mixed) {
         state.genesis_loudest = (std::max)(state.genesis_loudest, std::abs(static_cast<int>(sample)));

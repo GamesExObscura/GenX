@@ -8,22 +8,23 @@
 namespace mercury::core {
 
 // How far each kind of game is brought up, measured over 114 games so that
-// they end up about as loud as each other. A 32X's sampled sound is mixed far
-// nearer to full scale than the Mega Drive's own chips, so it needs much less.
+// they end up about as loud as each other. A cartridge has the same level with
+// a 32X as without: a third of the 32X's library plays everything on the Mega
+// Drive's own chips.
 inline constexpr double kMegaDriveLevel = 6.0;
-inline constexpr double k32xLevel = 2.5;
+inline constexpr double kSegaCdLevel = 8.0;
 
-// THE SEGA CD'S SOUND WAS FAR TOO LOUD BESIDE THE MEGA DRIVE'S (issue #90,
+// SAMPLED SOUND WAS FAR TOO LOUD BESIDE THE MEGA DRIVE'S OWN CHIPS (issue #90,
 // Popful Mail: its music is on the CD unit's PCM chip and its sword on the FM
 // chip, 15 dB underneath). Against one FM voice at full scale, a disc's track
-// could be twelve times as loud; other emulators have two to four.
+// or a 32X's PWM could be twelve times as loud; other emulators have two to
+// four.
 //
-// So with a CD unit running, everything sampled - the disc's tracks, the PCM
-// chip, a 32X's PWM on the discs that use one - goes into the mix at a quarter
-// of what it was, and the whole is brought up further to make up for it. Over
-// 31 discs they are as loud as before to about 1 dB, and much closer to each
-// other: 12 dB between the quietest and the loudest instead of 21.
-inline constexpr double kSegaCdLevel = 8.0;
+// So all of it - the disc's tracks, the CD unit's PCM chip, the 32X - goes
+// into the mix at a quarter of what it was. The levels above make up for it:
+// over 31 discs and 30 32X cartridges the median is about 2 dB from what it
+// was, and the quietest and the loudest are much closer to each other (12 dB
+// apart instead of 21 for the discs, 17 instead of 27 for the 32X).
 
 // A quarter of three quarters - the weight the FM chip has - of a sample, or
 // of a stereo pair folded to mono. Rounded, not cut off: these are brought up

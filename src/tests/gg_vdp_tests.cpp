@@ -121,6 +121,32 @@ int main() {
     check(!red_at(vdp, 14, 16), "8x16 written after the latch point does not reach row 14");
     check(red_at(vdp, 15, 16), "...and does reach row 15 (the sprite's second tile row)");
 
+    // DOUBLE-SIZE SPRITES (issue #91, Virtua Fighter Animation's LARGE
+    // fighters): R1 bit 0 makes every pattern pixel two wide and two high.
+    build_scene(vdp);
+    set_register(vdp, 1, 0x41);
+    vdp.advance_cycles((kFirstVisibleScanline + 24) * Vdp::kCpuCyclesPerScanline);
+    check(red_at(vdp, 6, 16) && red_at(vdp, 21, 31) && red_at(vdp, 21, 16) && red_at(vdp, 6, 31),
+          "a double-size 8x8 sprite covers 16x16 pixels");
+    check(!red_at(vdp, 5, 16) && !red_at(vdp, 22, 16) && !red_at(vdp, 6, 15) && !red_at(vdp, 6, 32),
+          "...and no more than that");
+
+    // Its pixels are doubled, not its pattern repeated: with only the left
+    // half and the top row of the tile set, so is only that of the sprite.
+    build_scene(vdp);
+    set_vram_address(vdp, 0x0020);
+    for (int row = 0; row < 8; ++row) {
+        vdp.write_data(row == 0 ? 0xFF : 0xF0);
+        vdp.write_data(0x00);
+        vdp.write_data(0x00);
+        vdp.write_data(0x00);
+    }
+    set_register(vdp, 1, 0x43);  // 8x16 as well: 16x32 pixels, tile 0 (empty) on top
+    vdp.advance_cycles((kFirstVisibleScanline + 40) * Vdp::kCpuCyclesPerScanline);
+    check(red_at(vdp, 22, 31) && red_at(vdp, 23, 31) && !red_at(vdp, 24, 24) && red_at(vdp, 24, 23) &&
+              red_at(vdp, 37, 16) && !red_at(vdp, 38, 16) && !red_at(vdp, 21, 16),
+          "a double-size 8x16 sprite covers 16x32, its second tile in the lower half");
+
     // TMS9918 GRAPHICS II ON THE MASTER SYSTEM (issue #46, F-16 Fighter):
     // with M4 off the VDP draws the SG-1000 modes, in fixed colours.
     {

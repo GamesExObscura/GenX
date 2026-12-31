@@ -524,6 +524,18 @@ void render_sprite_overlay(
     std::size_t viewport_y_offset,
     Vdp::DisplayMode mode);
 
+// R1 BIT 0 DRAWS EVERY SPRITE AT DOUBLE SIZE, each pattern pixel two wide and
+// two lines high: 8x8 sprites cover 16x16 pixels, 8x16 ones 16x32. The eight
+// a line still counts sprites, whatever their size. Virtua Fighter Animation
+// (issue #91) uses it for its LARGE fighters and spaces them 16 apart, so at
+// single size they came out as a grid of loose pieces.
+//
+// This is the Game Gear's and the later Master System's chip. The first
+// Master System's widens only the first four sprites of a line.
+constexpr unsigned sprite_zoom(const std::array<std::uint8_t, 16>& registers) {
+    return registers[1] & 0x01u;
+}
+
 // Status bits the sprite unit produces as a side effect of drawing a line.
 // Games read them; Fantastic Dizzy spins on the collision bit and never starts
 // without it.
@@ -551,7 +563,8 @@ SpriteScanlineFlags render_sprite_scanline(
     const auto sprite_generator_table_base = static_cast<std::size_t>((registers[6] & 0x04) << 11);
     const bool sprite_size_8x16 = (registers[1] & 0x02) != 0;
     const bool early_clock = (registers[0] & 0x08) != 0;
-    const std::size_t sprite_height = sprite_size_8x16 ? 16 : 8;
+    const unsigned zoom = sprite_zoom(registers);
+    const std::size_t sprite_height = (sprite_size_8x16 ? 16u : 8u) << zoom;
     const int scanline_y = static_cast<int>(visible_y + viewport_y_offset(mode, registers));
     int sprite_count = 64;
     int sprites_on_line = 0;
@@ -582,7 +595,7 @@ SpriteScanlineFlags render_sprite_scanline(
     std::array<int, 8> line_sprites{};
     for (int sprite_index = 0; sprite_index < sprite_count; ++sprite_index) {
         const auto y_value = vram[(sprite_attribute_table_base + static_cast<std::size_t>(sprite_index)) & 0x3FFF];
-        if (y_value == 0xE0) {
+        if (y_value == 0xE0 && zoom == 0) {
             continue;
         }
         int sprite_y = static_cast<int>(y_value) + 1;
@@ -612,7 +625,7 @@ SpriteScanlineFlags render_sprite_scanline(
         if (sprite_y >= 0xE0) {
             sprite_y -= 0x100;
         }
-        const int row = scanline_y - sprite_y;
+        const int row = (scanline_y - sprite_y) >> zoom;
 
         const auto attribute_base =
             (sprite_attribute_table_base + 0x80 + static_cast<std::size_t>(sprite_index) * 2) & 0x3FFF;
@@ -631,8 +644,8 @@ SpriteScanlineFlags render_sprite_scanline(
         const auto tile_base = (sprite_generator_table_base + pattern_index * kBytesPerTile) & 0x3FFF;
         const auto tile_row = static_cast<std::size_t>(row) % 8;
 
-        for (std::size_t column = 0; column < kTileWidth; ++column) {
-            const auto color_index = decode_pattern_color(vram, tile_base, tile_row, column);
+        for (std::size_t column = 0; column < (kTileWidth << zoom); ++column) {
+            const auto color_index = decode_pattern_color(vram, tile_base, tile_row, column >> zoom);
             if (color_index == 0) {
                 continue;
             }
@@ -731,10 +744,11 @@ void render_sprite_overlay(
     const auto sprite_generator_table_base = static_cast<std::size_t>((registers[6] & 0x04) << 11);
     const bool sprite_size_8x16 = (registers[1] & 0x02) != 0;
     const bool early_clock = (registers[0] & 0x08) != 0;
-    const std::size_t sprite_height = sprite_size_8x16 ? 16 : 8;
+    const unsigned zoom = sprite_zoom(registers);
+    const std::size_t sprite_height = (sprite_size_8x16 ? 16u : 8u) << zoom;
     int sprite_count = 64;
     std::array<std::uint8_t, Vdp::kVisibleHeight> sprites_per_line{};
-    std::array<std::uint16_t, 64> drawable_row_masks{};
+    std::array<std::uint32_t, 64> drawable_row_masks{};
 
     // The Y = D0h sprite-list terminator ONLY works in 192-line mode. In the
     // 224- and 240-line modes D0h is an ordinary on-screen Y coordinate, so
@@ -755,7 +769,7 @@ void render_sprite_overlay(
 
     for (int sprite_index = 0; sprite_index < sprite_count; ++sprite_index) {
         const auto y_value = vram[(sprite_attribute_table_base + static_cast<std::size_t>(sprite_index)) & 0x3FFF];
-        if (y_value == 0xE0) {
+        if (y_value == 0xE0 && zoom == 0) {
             continue;
         }
 
@@ -764,7 +778,7 @@ void render_sprite_overlay(
             sprite_y -= 0x100;
         }
 
-        std::uint16_t row_mask = 0;
+        std::uint32_t row_mask = 0;
         for (std::size_t row = 0; row < sprite_height; ++row) {
             const auto dest_y = sprite_y + static_cast<int>(row) - static_cast<int>(viewport_y_offset);
             if (dest_y < 0 || dest_y >= static_cast<int>(image_height)) {
@@ -777,7 +791,7 @@ void render_sprite_overlay(
             }
 
             ++count;
-            row_mask |= static_cast<std::uint16_t>(1u << row);
+            row_mask |= 1u << row;
         }
 
         drawable_row_masks[static_cast<std::size_t>(sprite_index)] = row_mask;
@@ -785,7 +799,7 @@ void render_sprite_overlay(
 
     for (int sprite_index = sprite_count - 1; sprite_index >= 0; --sprite_index) {
         const auto y_value = vram[(sprite_attribute_table_base + static_cast<std::size_t>(sprite_index)) & 0x3FFF];
-        if (y_value == 0xE0) {
+        if (y_value == 0xE0 && zoom == 0) {
             continue;
         }
         const auto drawable_row_mask = drawable_row_masks[static_cast<std::size_t>(sprite_index)];
@@ -813,21 +827,21 @@ void render_sprite_overlay(
         }
 
         for (std::size_t row = 0; row < sprite_height; ++row) {
-            if ((drawable_row_mask & static_cast<std::uint16_t>(1u << row)) == 0) {
+            if ((drawable_row_mask & (1u << row)) == 0) {
                 continue;
             }
-            const auto pattern_index = static_cast<std::size_t>(tile_number) + (row / 8);
+            const auto pattern_index = static_cast<std::size_t>(tile_number) + ((row >> zoom) / 8);
             const auto tile_base =
                 (sprite_generator_table_base + pattern_index * kBytesPerTile) & 0x3FFF;
-            const auto tile_row = row % 8;
+            const auto tile_row = (row >> zoom) % 8;
 
             const auto dest_y = sprite_y + static_cast<int>(row) - static_cast<int>(viewport_y_offset);
             if (dest_y < 0 || dest_y >= static_cast<int>(image_height)) {
                 continue;
             }
 
-            for (std::size_t column = 0; column < kTileWidth; ++column) {
-                const auto color_index = decode_pattern_color(vram, tile_base, tile_row, column);
+            for (std::size_t column = 0; column < (kTileWidth << zoom); ++column) {
+                const auto color_index = decode_pattern_color(vram, tile_base, tile_row, column >> zoom);
                 if (color_index == 0) {
                     continue;
                 }

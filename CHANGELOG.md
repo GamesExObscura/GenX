@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.2.3 (unreleased)
+
+### Changed
+
+- **Netplay needs both players on 1.2.3.**
+
+### Fixed
+
+- **Virtua Fighter Animation** (Game Gear, issue #91): in the **Large** and
+  **Realtime** sizes the fighters were broken up into loose pieces. The game
+  draws them with double-size sprites, which GenX did not do on the Game Gear
+  and Master System.
+- The same fault in five more Game Gear games: the title logos of **X-Men**,
+  **X-Men: Gamemaster's Legacy** and **X-Men: Mojo World**, the status bar in
+  **Earthworm Jim**, and the menu highlight in **NBA Jam**.
+
 ## v1.2.2 (2026-12-28)
 
 ### Fixed

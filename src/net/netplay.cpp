@@ -39,7 +39,9 @@ constexpr std::uint32_t kMagic = 0x584E4547;  // "GENX"
 // game expects it to (issue #83), a 32X disc's program waits for its message to
 // be read (issue #82), and cheat codes reach the Sega CD's memory (issue #90).
 // Two ends that disagree on any of those would part mid-game.
-constexpr std::uint32_t kProtocolVersion = 7;
+// 8: the same again for a Gear Link: double-size sprites (issue #91) touch
+// each other where single-size ones did not, and a game can read that.
+constexpr std::uint32_t kProtocolVersion = 8;
 constexpr std::size_t kKeyBytes = 32;   // AES-256
 constexpr std::size_t kNonceBytes = 12;
 constexpr std::size_t kTagBytes = 16;
